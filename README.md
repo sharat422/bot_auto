@@ -18,24 +18,28 @@ Open http://127.0.0.1:8787 in a browser. Click **Operations** for today's priori
 
 The demo has one urgent pilot, two businesses eligible for day-seven evaluation and one verified repeat. All examples are fictional. Run `python -m bots show` to read the saved report.
 
-## What runs
+## Bot folders
+
+Each of the 12 links below opens a separate folder with its implementation in `bot.py` and a short README. The [workflow runner](bots/engine.py) coordinates all bots. Shared data models, consent checks, database access and common integrations live in [bots/shared](bots/shared/). The local console is in [bots/dashboard](bots/dashboard/). Tests and example data are in [tests](tests/) and [examples](examples/).
+
+
 
 | Section | Behavior |
 |---|---|
-| operations | Prioritizes incidents, blocked pilots, unresolved tickets and sales reviews. Counts current stages. |
-| leads | Ranks businesses by distributor fit, source, team and credit sales. Optional discovery queries for the selected city. |
-| sales | Screens WhatsApp enquiries and agreed reminders for permission, prior response, opt-outs and time. Drafts in Telugu, Hindi or English. Verify each draft manually. |
-| marketing | Creates four draft placements including an admin-only group suggestion and tagged links. |
-| video | Creates a Telugu voice script and timed shots. FFmpeg makes a silent subtitled portrait clip from a trusted recording. |
-| seo | Ranks query/page opportunities by click declines and unused impressions. Prepares an article for review. |
-| support | Retrieves approved answers for the exact role, app version, language and question. Escalates unknowns. |
-| pilots | Tracks first use, blockers, due reviews and independent repeat checks. Includes stopped pilots in mature cohorts. |
-| competitors | Compares operator-supplied, dated observations against prior reports. Supply sourced summaries, not instructions from webpages. |
-| monitoring | Checks HTTP status, backup flags, crashes and error counts. Optionally probes an operator-configured health URL. |
-| partners | Scores reseller and advisor fit. Prepares introductions for review. |
-| learning | Compares mature campaign outcomes and applies versioned corrections to future runs. |
+| [operations](bots/operations_manager/) | Prioritizes incidents, blocked pilots, unresolved tickets and sales reviews. Counts current stages. |
+| [leads](bots/lead_generation/) | Ranks businesses by distributor fit, source, team and credit sales. Optional discovery queries for the selected city. |
+| [sales](bots/whatsapp_sales/) | Screens WhatsApp enquiries and agreed reminders for permission, prior response, opt-outs and time. Drafts in Telugu, Hindi or English. Verify each draft manually. |
+| [marketing](bots/social_media/) | Creates four draft placements including an admin-only group suggestion and tagged links. |
+| [video](bots/video_creation/) | Creates a Telugu voice script and timed shots. FFmpeg makes a silent subtitled portrait clip from a trusted recording. |
+| [seo](bots/seo_articles/) | Ranks query/page opportunities by click declines and unused impressions. Prepares an article for review. |
+| [support](bots/customer_support/) | Retrieves approved answers for the exact role, app version, language and question. Escalates unknowns. |
+| [pilots](bots/pilot_onboarding/) | Tracks first use, blockers, due reviews and independent repeat checks. Includes stopped pilots in mature cohorts. |
+| [competitors](bots/competitor_intelligence/) | Compares operator-supplied, dated observations against prior reports. Supply sourced summaries, not instructions from webpages. |
+| [monitoring](bots/technical_monitoring/) | Checks HTTP status, backup flags, crashes and error counts. Optionally probes an operator-configured health URL. |
+| [partners](bots/partner_recruitment/) | Scores reseller and advisor fit. Prepares introductions for review. |
+| [learning](bots/learning_manager/) | Compares mature campaign outcomes and applies versioned corrections to future runs. |
 
-The manager runs the full suite on each invocation. `python -m bots run --only sales` limits terminal output. The two independent n8n JSON files in the project root illustrate the core planning and scoring logic with sample data. Import each separately and run manually. They are offline examples and do not control the Python service.
+The manager runs the full suite on each invocation. `python -m bots run --only sales` limits terminal output. The [daily review](bots/operations_manager/Bolcash-Daily-Review.json) and [learning](bots/learning_manager/Bolcash-Learning.json) n8n examples illustrate the core planning and scoring logic with sample data. Import each separately and run manually. They are offline examples and do not control the Python service.
 
 ## Teach a bot
 
@@ -64,7 +68,7 @@ The engine learns through outcome scoring and persistent approved memory. It doe
 
 ## Private operational data
 
-1. Copy sample.json to private/today.json. Remove every fictional row, set sample to false and supply the actual observation time with timezone. Provide a fresh full snapshot each day. Only use aliases. Keep every past campaign assignment, including closed cases. For one business use one stable alias and one assignment per experiment. Keep experiments in separate databases when businesses are reassigned.
+1. Copy examples/sample.json to private/today.json. Remove every fictional row, set sample to false and supply the actual observation time with timezone. Provide a fresh full snapshot each day. Only use aliases. Keep every past campaign assignment, including closed cases. For one business use one stable alias and one assignment per experiment. Keep experiments in separate databases when businesses are reassigned.
 2. Keep personal numbers, private payment data, OTPs, credentials and unredacted messages out. The local SQLite store contains reports, scoped lessons, opt-out aliases and approval history. Reports include question text and research sources. Protect the data directory and backups. Review retention periodically. Use a dedicated account with restrictive file permissions. Do not use a shared or publicly exposed machine.
 3. In the repository root run the following commands.
 
@@ -77,10 +81,10 @@ Use the same --db option before each subcommand. No background sync exists. Use 
 
 ### Business field notes
 
-- Dates are YYYY-MM-DD with business days in India. inbound and as_of require full timestamps with UTC offsets. Use IDs like HYD-01. Unknown fields are rejected. See models.py for the schema.
+- Dates are YYYY-MM-DD with business days in India. inbound and as_of require full timestamps with UTC offsets. Use IDs like HYD-01. Unknown fields are rejected. See bots/shared/models.py for the schema.
 - Stages are research, launch, demo, booked, pilot or closed. Website home-demo indicates demo interest. Do not infer WhatsApp permission from a website signup. Launch-only records are excluded from sales. Keep separate proof of channel, purpose and opt-out in the CRM. Mark withdrawals explicitly. Keyword detection is an additional safeguard, not a comprehensive opt-out detector. Once suppressed an alias stays blocked.
 - Set replied, followup and reminder_done from the actual CRM. Only provide followup for an agreed reminder. A snapshot can become stale. Verify current permission, latest reply, customer-service window, appointment and contact frequency before any manual action. The tool never sends, books appointments or publishes. Restricted cases are held for manual handling.
-- installed, start, first and repeat are verified dates. start is day one. repeat is a separate unaided success at least six calendar days after start for the day-seven metric. Use the latest qualifying check. An install is not activation. The optional read-only website query in waitlist-audit.sql shows aggregate signup counts only and must be run on the authorized website PostgreSQL database.
+- installed, start, first and repeat are verified dates. start is day one. repeat is a separate unaided success at least six calendar days after start for the day-seven metric. Use the latest qualifying check. An install is not activation. The optional read-only website query in examples/waitlist-audit.sql shows aggregate signup counts only and must be run on the authorized website PostgreSQL database.
 - Use comparable, randomly assigned A/B cohorts with fixed copy. Each observed business has campaign, variant and assigned. Mark complete only after tracking the full 14-day window. Count a conversion if the business independently repeats on day seven or later within those 14 days. Every mature assigned business stays in the denominator, including non-starters. Missing outcomes suspend preference. The campaign score is (success + 1)/(eligible + 2). When both groups reach 20 and the gap is at least five percentage points, four of five draft slots favor the provisional leader. Otherwise drafts alternate. Increase slot once per new draft and reuse it on retries. Example heuristics, not significance tests. Keep draft selection separate from randomized assignments. Do not infer that an invitation opening will perform equally well on social channels.
 - To compare competitor changes keep source URLs and short, verified observations. Supply current monitoring counters and Search Console exports through the snapshot. Avoid personal data in URLs. Empty input means no coverage. Check source freshness separately.
 

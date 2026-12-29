@@ -1,15 +1,14 @@
 from contextlib import nullcontext
 import argparse
 import json
-import os
 import sys
 from pathlib import Path
 import httpx
 from pydantic import ValidationError
-from store import Store
-from models import Snapshot
-from engine import run
-from connectors import render
+from bots.shared.store import Store
+from bots.shared.models import Snapshot
+from bots.engine import run
+from bots.video_creation.render import render
 
 
 def main():
@@ -17,7 +16,7 @@ def main():
     parser.add_argument('--db',type=Path,default=Path('data/demo.db'))
     sub=parser.add_subparsers(dest='command',required=True)
     job=sub.add_parser('run')
-    job.add_argument('snapshot',type=Path,nargs='?',default=Path('sample.json'))
+    job.add_argument('snapshot',type=Path,nargs='?',default=Path('examples/sample.json'))
     for option in ('ai','health','gsc'):
         job.add_argument('--'+option,action='store_true')
     job.add_argument('--discover',metavar='CITY')
@@ -59,7 +58,7 @@ def main():
             result={'file':str(args.output)}
         elif args.command=='serve':
             import uvicorn
-            from web import make_app
+            from bots.dashboard.web import make_app
             uvicorn.run(make_app(args.db),host='127.0.0.1',port=8787)
             return
         else:

@@ -5,7 +5,7 @@ from contextlib import closing
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from store import Store
+from ..shared.store import Store
 
 
 def make_app(path):

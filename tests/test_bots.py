@@ -6,13 +6,13 @@ from unittest.mock import patch
 import httpx
 from pydantic import ValidationError
 from fastapi.testclient import TestClient
-from models import Snapshot
-from store import Store
-from engine import run
-from learning import learn
-from web import make_app
+from bots.shared.models import Snapshot
+from bots.shared.store import Store
+from bots.engine import run
+from bots.learning_manager.bot import learn
+from bots.dashboard.web import make_app
 
-SAMPLE=Path('sample.json').read_text(encoding='utf8')
+SAMPLE=Path('examples/sample.json').read_text(encoding='utf8')
 
 
 class Suite(unittest.TestCase):

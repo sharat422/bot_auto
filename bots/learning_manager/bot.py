@@ -1,5 +1,6 @@
-"""Recalculate from the complete assignment register. Retries do not add outcomes."""
+"""Compares mature campaign outcomes and applies versioned corrections to future runs."""
 from collections import Counter
+
 
 def learn(snapshot, db):
     groups={v:{'eligible':0,'success':0} for v in 'AB'}
