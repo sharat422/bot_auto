@@ -1,0 +1,1 @@
+"""Bolcash partner recruitment."""
