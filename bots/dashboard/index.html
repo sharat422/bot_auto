@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bolcash · Operations</title>
+<style>
+*{box-sizing:border-box}body{background:#f4f5ef;color:#152d28;font:15px/1.5 system-ui;margin:0}header{background:#123e34;color:white}header>div,main{max-width:1100px;margin:auto;padding:24px}header>div{display:flex;gap:15px;align-items:center;flex-wrap:wrap}b{font-size:22px}header span{margin-left:auto;color:#f7dc91}h1{font-size:30px;letter-spacing:-1px;margin:14px 0}h2{font-size:19px}main>div,.wrap{display:flex;flex-wrap:wrap;gap:10px}
+article{background:white;border:1px solid #d8ded9;border-radius:13px;padding:16px;flex:1 1 130px;overflow-wrap:anywhere;white-space:pre-wrap}strong{display:block;font-size:26px}small{font-size:12px;color:#536e62;text-transform:uppercase;letter-spacing:1px}button{font:inherit;background:#e4e9df;color:#183f35;border-radius:8px;padding:7px 12px;cursor:pointer;border:1px solid transparent}button:hover,button.active{background:#135342;color:white}nav{display:flex;gap:6px;flex-wrap:wrap;margin:24px 0 14px}#details{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(310px,100%),1fr));gap:12px}article button{margin:10px 6px 0 0}p{margin:6px 0}.line{border-top:1px solid #e6ece3;margin-top:12px;padding-top:8px}#warn{color:#ae360c}
+</style>
+<header><div><b>Bolcash</b> Operations <span id="stamp"></span><button onclick="load()">Refresh</button></div></header>
+<main><h1>Daily review</h1><p id="warn"></p><div id="metrics"></div><nav></nav><div id="details"></div></main>
+<script>
+const $=id=>document.getElementById(id);
+const add=(parent,tag,txt='')=>{const el=document.createElement(tag);el.textContent=txt;parent.append(el);return el};
+let selected='operations',state={};
+function fields(root,obj){
+ if(obj===null||typeof obj!=='object'){add(root,'p',obj??'—');return}
+ for(const [k,v] of Object.entries(obj)){
+  const box=add(root,'div');box.className='line';
+  if(!Array.isArray(obj)) add(box,'small',k.replaceAll('_',' '));
+  fields(box,v);
+ }
+}
+function view(){
+ const nav=document.querySelector('nav');nav.replaceChildren();$('details').replaceChildren();
+ for(const name of Object.keys(state)){
+  const b=add(nav,'button',name[0].toUpperCase()+name.slice(1).replaceAll('_',' '));
+  b.className=name===selected?'active':'';
+  b.onclick=()=>{selected=name;view()}
+ }
+ const rows=Array.isArray(state[selected])?state[selected]:[state[selected]];
+ if(!rows.length)add($('details'),'article','No records in this snapshot.');
+ for(const row of rows){
+  const box=add($('details'),'article');fields(box,row);
+  if(selected==='corrections'){
+   const choices=row.state==='pending'?['approved','rejected']:row.state==='approved'?['revoked']:[];
+   for(const op of choices)add(box,'button',({approved:'Approve',rejected:'Reject',revoked:'Revoke'})[op]).onclick=async()=>{
+    const r=await fetch('/review/'+row.id+'/'+op,{method:'POST',headers:{'X-Review':'REVIEW_TOKEN'}});
+    if(!r.ok)alert('Review failed. Refresh the page.');await load();
+   }
+  }
+ }
+}
+async function load(){
+ const {report:r,lessons}=await (await fetch('/state')).json();
+ if(!r.bots){$('warn').textContent='Run python -m bots run first.';return}
+ $('stamp').textContent=(r.sample?'Sample data':'Private')+' · '+r.as_of+' · Review only';
+ const {operations, ...rest}=r.bots;
+ state={operations,...rest,corrections:lessons};
+ for(const k of ['ai_copy','research_candidates'])if(r[k])state[k]=r[k];
+ if(!(selected in state))selected='operations';
+ $('metrics').replaceChildren();
+ for(const [name,value] of Object.entries({...operations.counts, pilots:rest.pilots.starts, repeats:rest.pilots.repeats})){
+  let item=add($('metrics'),'article');add(item,'small',name);add(item,'strong',value);
+ }
+ view();
+}
+load().catch(()=>$('warn').textContent='Cannot read local report. Restart the console.');
+</script></html>
