@@ -13,7 +13,7 @@ from bots.video_creation.render import render
 
 def main():
     parser=argparse.ArgumentParser(description='Bolcash operations • private review')
-    parser.add_argument('--db',type=Path,default=Path('data/demo.db'))
+    parser.add_argument('--db',type=Path,default=None)
     sub=parser.add_subparsers(dest='command',required=True)
     job=sub.add_parser('run')
     job.add_argument('snapshot',type=Path,nargs='?',default=Path('examples/sample.json'))
@@ -21,6 +21,8 @@ def main():
         job.add_argument('--'+option,action='store_true')
     job.add_argument('--discover',metavar='CITY')
     job.add_argument('--only',help='Display one section of a full run')
+    from .live import add_live, execute
+    add_live(sub)
     correction=sub.add_parser('propose')
     correction.add_argument('agent',choices=['marketing','sales','seo','support','monitoring'])
     correction.add_argument('topic')
@@ -36,9 +38,17 @@ def main():
     sub.add_parser('show')
     sub.add_parser('serve')
     args=parser.parse_args()
+    if args.db is None:
+        args.db = Path('data/live.db' if args.command == 'live' else 'data/demo.db')
     args.db.parent.mkdir(parents=True,exist_ok=True)
     db=Store(args.db)
     try:
+        if args.command == 'live':
+            result, failed = execute(args, db)
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            if failed:
+                sys.exit(1)
+            return
         if args.command=='run':
             snap=Snapshot.model_validate_json(args.snapshot.read_text(encoding='utf-8-sig'))
             online=any((args.ai,args.discover,args.health,args.gsc))

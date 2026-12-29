@@ -18,7 +18,7 @@ from .partner_recruitment.bot import partners
 from .learning_manager.bot import learn
 
 
-def run(s,db,client=None,ai=False,discover_city=None,health=False,gsc=False):
+def run(s,db,client=None,ai=False,discover_city=None,health=False,gsc=False, *, save=True):
     if not s.sample and abs(datetime.now(timezone.utc)-s.as_of)>timedelta(hours=24):
         raise ValueError('Supply a fresh operational snapshot')
     if db.latest().get('sample',s.sample)!=s.sample:
@@ -43,5 +43,6 @@ def run(s,db,client=None,ai=False,discover_city=None,health=False,gsc=False):
         report['ai_copy']=connectors.copywriter(pick,client)
     if discover_city:
         report['research_candidates']=connectors.discover(client,discover_city)
-    db.remember(report)
+    if save:
+        db.remember(report)
     return report

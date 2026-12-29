@@ -2,7 +2,13 @@
 
 A local-first, single-operator toolkit for running distributor pilots, reviewing marketing drafts and learning from confirmed results. Start with fictional data. No API keys, paid services or customer accounts are needed to run the example.
 
-## Windows quick start
+## Live mode
+
+Run `python -m bots live` after installing the requirements. This checks the Bolcash homepage, YouTube feed and three competitors without credentials. Use `python -m bots live --only competitors` for the competitor view or `python -m bots --db data/live.db serve` for the dashboard. The separate `run` command still defaults to fictional data.
+
+[Connect the website waitlist, CRM, WhatsApp exports, Google Play, Search Console and other sources](LIVE.md). Private data sources are opt-in. Live mode creates a local review queue. It never sends messages or publishes.
+
+## Windows demo quick start
 
 Use Python 3.12. In PowerShell inside this repository run these commands in order.
 
@@ -99,6 +105,6 @@ Set secrets only in the operator's private environment. Do not commit tokens. Ap
 | --gsc | GSC_ACCESS_TOKEN, optional GSC_PROPERTY | Read-only Search Console query for two seven-day periods. Uses top 500 rows. Missing prior rows are treated as zero, so verify differences in Search Console. |
 | --health | BOLCASH_HEALTH_URL | GET one authorized HTTPS health endpoint expecting status ok. No automatic repair. |
 
-For a video, run a report, then use `python -m bots render private/route.mp4 private/preview.mp4`. Install FFmpeg with libass and libx264. Use a trusted sample recording with no personal information. Use the footage requested in the report. The renderer loops or trims to 20 seconds and burns English captions. Check readability and totals. The Telugu voiceover is a separate script. Audio synthesis, distribution, production webhook ingestion, automatic posting, Play Console and existing article-bot synchronization are not connected.
+For a video, run a report, then use `python -m bots render private/route.mp4 private/preview.mp4`. Install FFmpeg with libass and libx264. Use a trusted sample recording with no personal information. Use the footage requested in the report. The renderer loops or trims to 20 seconds and burns English captions. Check readability and totals. The Telugu voiceover is a separate script. Audio synthesis, distribution, production webhook ingestion, automatic posting and existing article-bot synchronization are not connected.
 
 Keep the review environment separate from the Bolcash accounting system. No migration or production writes are needed.
