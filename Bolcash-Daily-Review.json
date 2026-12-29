@@ -1,0 +1,74 @@
+{
+  "name": "Bolcash | Daily pilot review (offline demo)",
+  "active": false,
+  "nodes": [
+    {
+      "id": "e64254c3-9c76-47a2-abf1-89988bfaf8d5",
+      "name": "Run sample",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "parameters": {},
+      "position": [
+        200,
+        240
+      ]
+    },
+    {
+      "id": "243867bf-8630-4d4b-a62b-f249350e36eb",
+      "name": "Six fictional businesses",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{json:{\n  \"asOf\":\"2026-12-29\",\"sample\":true,\n  \"records\":[\n    {\"alias\":\"HYD-01\",\"stage\":\"demo\",\"requested\":\"2026-12-28\",\"replied\":false,\"optOut\":false},\n    {\"alias\":\"SEC-02\",\"stage\":\"launch\",\"optOut\":false},\n    {\"alias\":\"HYD-03\",\"stage\":\"pilot\",\"start\":\"2026-12-23\",\"installed\":\"2026-12-23\",\"firstCheck\":\"2026-12-23\",\"repeatCheck\":\"2026-12-29\",\"optOut\":false},\n    {\"alias\":\"HYD-04\",\"stage\":\"closed\",\"start\":\"2026-12-21\",\"installed\":\"2026-12-21\",\"optOut\":true},\n    {\"alias\":\"SEC-05\",\"stage\":\"pilot\",\"start\":\"2026-12-28\",\"installed\":\"2026-12-28\",\"blocker\":true,\"optOut\":false},\n    {\"alias\":\"HYD-06\",\"stage\":\"booked\",\"requested\":\"2026-12-28\",\"nextReview\":\"2026-12-30\",\"optOut\":false}\n  ]\n}\n}];"
+      },
+      "position": [
+        470,
+        240
+      ]
+    },
+    {
+      "id": "615f764c-83c3-4e59-abfb-8ed54c03bafd",
+      "name": "Daily review and prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function plan(data) {\n  if (!data || !Array.isArray(data.records)) throw Error('Expected one snapshot containing records');\n  const day = s => {\n    if(typeof s!=='string'||!/^\\d{4}-\\d\\d-\\d\\d$/.test(s)|| !Number.isFinite(Date.parse(s)) || new Date(s).toISOString().slice(0,10)!==s) throw Error('Use YYYY-MM-DD for every date');\n    return Date.parse(s)/86400000;\n  };\n  const today=day(data.asOf), seen=new Set(), queue=[], totals={requests:0,booked:0,installed:0,starts:0,firstChecks:0,eligible:0,repeat:0,suppressed:0};\n  for (const r of data.records) {\n    const id=r.alias;\n    if (!/^[A-Z]{2,6}-[0-9]{1,7}$/.test(id)||seen.has(id)) throw Error('Use unique business aliases such as HYD-01. Resolve duplicate aliases first.');\n    seen.add(id);\n    if(!['demo','launch','booked','pilot','closed'].includes(r.stage)) throw Error('Unknown stage at '+id);\n    for(const k of ['start','firstCheck','repeatCheck','installed','requested']){\n      if (r[k]!=null && day(r[k])>today) throw Error('Future event at '+id);\n    }\n    if (r.stage==='pilot'&&!r.start || r.start&&!['pilot','closed'].includes(r.stage) || r.firstCheck&&(!r.start||day(r.firstCheck)<day(r.start)) || r.repeatCheck&&(!r.firstCheck||day(r.repeatCheck)<=day(r.firstCheck))) throw Error('Check pilot timeline at '+id);\n    if(r.requested) totals.requests++;\n    if(r.stage==='booked') totals.booked++;\n    if(r.installed) totals.installed++;\n    const age=r.start?today-day(r.start)+1:0;\n    if(age) totals.starts++;\n    if(r.firstCheck) totals.firstChecks++;\n    const retained=!!(r.repeatCheck&&day(r.repeatCheck)>=day(r.start)+6);\n    if(age>=7) totals.eligible++;\n    if(retained) totals.repeat++;\n    if(r.optOut!==false || r.stage==='closed'){totals.suppressed++;continue}\n    const task=(rank,action)=>queue.push({rank,alias:id,action});\n    if(r.blocker===true){ task(1,'Review support issue privately. Pause promotional follow-up.'); continue; }\n    if(r.nextReview && day(r.nextReview)>today) continue;\n    if(r.stage==='launch') {task(5,'Launch interest only. Keep out of demo and promotion sequences.');continue;}\n    if(r.stage==='demo'){\n      if(!r.requested){task(2,'Check original request and permission before any reply.');continue;}\n      if(r.replied!==false){\n        if(r.replied===true && r.agreedFollowUp===true && r.nextReview && r.followUpDone===false) task(3,'Review the one agreed follow-up and current channel permission.');\n        else if(r.replied!==true) task(2,'Confirm whether someone already replied.');\n        continue;\n      }\n      task(2,'Review requested demo. Verify the permitted channel and offer two available times.');continue;\n    }\n    if(r.stage==='booked'){ task(3,'Confirm attendance status and prepare a sample route.');continue; }\n    if(age>=7) task(3,retained?'Review continuation and ask what helped.':'Verify an independent repeat check on day 7 or later.');\n    else if(!r.firstCheck) task(3, age>=2?'Identify what blocked the first independent check.':'Prepare the first independent check with sample data.');\n    else if(age>=4) task(4,'Review whether the owner can find a remaining balance unaided.');\n    else if(age===2) task(4,'Review onboarding friction.');\n  }\n  queue.sort((a,b)=>a.rank-b.rank||a.alias.localeCompare(b.alias));\n  const topics=['a shop owes ₹8,500 and pays ₹6,000 by UPI. Ask how the owner checks the ₹2,500 still due','one salesman brings both cash and UPI receipts. Ask how the owner matches the route total','a shop accepts eight of ten boxes. Ask who checks the two returned boxes'];\n  const topic=topics[((today%3)+3)%3];\n  return {asOf:data.asOf,mode:data.sample===true?'SAMPLE ONLY':'INTERNAL REVIEW',totals,day7Percent:totals.eligible?Math.round(1000*totals.repeat/totals.eligible)/10:null,queue,\n    prompt:'Write one original 20-second Telugu video script, a short English caption and one distributor discussion question for Bolcash. Use this fictitious situation only — '+topic+'. Ask the viewer to request a ten-minute Telugu demo via the profile link. No unverified product claims, prices, testimonials or customer data. Label the example as a demo. Return drafts for human review.'};\n}\nreturn [{json:plan($input.first().json)}];"
+      },
+      "position": [
+        740,
+        240
+      ]
+    }
+  ],
+  "connections": {
+    "Run sample": {
+      "main": [
+        [
+          {
+            "node": "Six fictional businesses",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Six fictional businesses": {
+      "main": [
+        [
+          {
+            "node": "Daily review and prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "pinData": {}
+}

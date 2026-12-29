@@ -1,0 +1,73 @@
+{
+  "name": "Bolcash | Learning from campaign outcomes",
+  "nodes": [
+    {
+      "name": "Manual run",
+      "id": "c03c36fc-4b62-4135-b138-a40bbb07770e",
+      "position": [
+        0,
+        240
+      ],
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "parameters": {}
+    },
+    {
+      "name": "Fictional results",
+      "id": "156debc0-a459-4827-a96a-f1e68d408f21",
+      "position": [
+        260,
+        240
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{json:{\n  \"sample\": true,\n  \"nextSlot\": 1,\n  \"approvedRules\": [\n    \"simple\",\n    \"short\"\n  ],\n  \"batches\": [\n    {\n      \"id\": \"week-1-a\",\n      \"variant\": \"A\",\n      \"eligible\": 20,\n      \"repeats\": 2\n    },\n    {\n      \"id\": \"week-1-b\",\n      \"variant\": \"B\",\n      \"eligible\": 20,\n      \"repeats\": 6\n    }\n  ]\n}}];"
+      }
+    },
+    {
+      "name": "Choose next draft",
+      "id": "5ac6b5e5-5999-40c7-b3bb-24c7220cdf03",
+      "position": [
+        520,
+        240
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function learn(data) {\n  const variants = {\n    A:'Start with the problem of matching cash and UPI receipts at route closing.',\n    B:'Start with a shop owing ₹8,500 and paying ₹6,000 by UPI. Ask about the remaining ₹2,500.'\n  };\n  const rules = {\n    simple:'Use everyday spoken Telugu and avoid technical jargon.',\n    short:'Use at most two short sentences.',\n    question:'End with exactly one question.'\n  };\n  if(!Number.isSafeInteger(data.nextSlot)||data.nextSlot<1)throw Error('Use a positive nextSlot number');\n  if(!Array.isArray(data.approvedRules)||data.approvedRules.some(k=>!Object.hasOwn(rules,k)))throw Error('Use only known editorial rule IDs');\n  if(!Array.isArray(data.batches))throw Error('Expected batches');\n  const sums={A:{eligible:0,repeats:0},B:{eligible:0,repeats:0}},ids=new Set();\n  for(const b of data.batches) {\n    if(!/^[a-z0-9-]{1,40}$/.test(b.id)||typeof b.id!=='string'||ids.has(b.id))throw Error('Check duplicate or invalid batch ID');\n    ids.add(b.id);\n    if(!Object.hasOwn(sums,b.variant)||typeof b.variant!=='string'||![b.eligible,b.repeats].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=1000000)||b.repeats>b.eligible)throw Error('Invalid results');\n    const s=sums[b.variant];s.eligible+=b.eligible;s.repeats+=b.repeats;\n  }\n  for(const s of Object.values(sums))s.score=(s.repeats+1)/(s.eligible+2);\n  const gap=sums.A.score-sums.B.score;\n  const enough=Math.min(sums.A.eligible,sums.B.eligible)>=20 && Math.abs(gap)>=0.05-1e-12;\n  const leader=enough?(gap>0?'A':'B'):null;\n  const explore=data.nextSlot%5===0;\n  const pick=leader?(explore?(leader==='A'?'B':'A'):leader):(data.nextSlot%2?'A':'B');\n  return {\n    mode:data.sample===false?'Review only':'Fictional demo',sums,\n    provisionalPreference:leader,\n    reason:!leader?'Limited or close evidence. Alternate draft styles.':explore?'Every fifth draft tests the other style.':'Try the style with the higher adjusted rate.',\n    nextDraft:pick,\n    prompt:['Draft a Telugu invitation for a distributor who asked for a Bolcash demo.',variants[pick],\n      'Offer a 10-minute walkthrough using fictitious data. No extra claims, promises or pricing.',\n      ...Array.from(new Set(data.approvedRules)).map(k=>rules[k])].join(' ')\n  };\n}\nreturn [{json:learn($input.first().json)}];"
+      }
+    }
+  ],
+  "connections": {
+    "Manual run": {
+      "main": [
+        [
+          {
+            "node": "Fictional results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fictional results": {
+      "main": [
+        [
+          {
+            "node": "Choose next draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "active": false
+}
