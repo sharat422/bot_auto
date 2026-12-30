@@ -1,10 +1,17 @@
 """Bolcash Hyderabad prospect review. Python 3.10+ on Windows with httpx and pywin32.
-Run this file for one Brave search. --offline skips the API. --install backs up the
+Use --queries to set a bounded search budget. --offline skips the API. --install backs up the
 original daily runner and upgrades it in place. --restore reverses that change.
 The browser page is served only on loopback. No search result archive, CRM update
-or message sending. Only independently checked entries from the form are saved.
+or message sending. Only operator decisions, approved contacts and pipeline changes are saved locally.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from html.parser import HTMLParser
+from http.client import HTTPConnection
+import ipaddress
+import socket
+import ssl
+from urllib.robotparser import RobotFileParser
 from datetime import date, datetime
 from hashlib import sha256
 from html import escape as esc, unescape
@@ -18,11 +25,12 @@ import sys
 import tempfile
 import threading
 import time
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlsplit, urljoin, unquote
 import webbrowser
 
 # Known standalone releases. Never overwrite an independently edited task.
 PREVIOUS_REVIEW = "6324504ff295f624a7fbe7e28df867f931ff8fb2ecf698f9533758335ec595e4"
+REPO_V1 = "0851fa18063100289d3548d0189b73aeb125c4c41eaecc6eeecf00f6f1a9e904"
 ORIGINAL = '7f8dc6d3314ec8a795c2a576ba3dd3e3b90cf9b52e29b1cf55fd2f4705618039'
 API = "https://api.search.brave.com/res/v1/web/search"
 THEMES = [
@@ -33,7 +41,23 @@ THEMES = [
     ('Stockists', 'Secunderabad FMCG stockist distributors distribution warehouses retail stores'),
     ('Route sales', 'Hyderabad consumer goods distributor sales representatives retail delivery routes'),
     ('Kirana supply', 'Hyderabad kirana grocery suppliers wholesale daily delivery about us'),
+    ('Local suppliers', 'Hyderabad "we supply" kirana stores wholesale daily groceries'),
+    ('Spice distribution', 'Hyderabad wholesale spices distributor kirana stores delivery'),
+    ('Beverage routes', 'Hyderabad beverage wholesale "retailers" our fleet delivery'),
+    ('Grocery runs', 'Secunderabad grocery wholesale "we deliver" kirana shops'),
+    ('Retail supply', 'Hyderabad FMCG "our distribution" retail network about us'),
 ]
+# Keep exclusions separate from domain validation so earlier reviews still load.
+EXCLUDE = """spirestock.com okcredit.in beatroute.io saleson.co.in vyaparapp.in
+khatabook.com margcompusoft.com fieldassist.com bizom.com tradeindia.in
+exportersindia.in clutch.co glassdoor.com in.indeed.com""".split()
+EDITORIAL = re.compile(
+    r"\b(?:complete list|top (?:ten|best)|list of|best distributors|how to|what is|"
+    r"sales analysis|sales analytics|industry insights?|case stud(?:y|ies)|"
+    r"software for|distribution platform|crm software|erp software|sales automation|"
+    r"management software|free trial|book a demo|sponsored post|rankings?)\b", re.I)
+ARTICLE_PATH = re.compile(r"/(?:blogs?|articles?|news|guides?|resources|insights|jobs|careers|directory|listings|features|category|tag|[12]\d{3})(?:/|$)",re.I)
+EXPORT = re.compile(r"\b(?:exporters?|imports? and exports?|international trade|global distribution)\b", re.I)
 OMIT = """justdial.com indiamart.com lotwaala.com yappe.in vanik.com getdistributors.com
 tradeindia.com exportersindia.com indiabizlist.com sulekha.com dial4trade.com
 yellowpages.in indiacom.com go4worldbusiness.com wholesalebox.in asklaila.com
@@ -52,8 +76,8 @@ NOISE = re.compile(r"\b(?:jobs?|careers?|news|press release|industry report|recr
                    r"distributor management software|distribution software|best \d+|marketplace)\b", re.I)
 RULES = [
     ("Hyderabad area",20,r"hyderabad|secunderabad|kukatpally|attapur|begumpet|medchal|uppal|madhapur|bala nagar|jeedimetla"),
-    ("Distribution",20,r"distributors?|distributing|distribution|wholesal(?:e|ers?)|stockists?|super stockists?"),
-    ("Consumer goods",15,r"fmcg|fast moving consumer goods|grocer(?:y|ies)|consumer goods|snacks?|staples|beverages?|confectionery|packaged foods?|dairy products|personal care|edible oils?"),
+    ("Distribution",20,r"distributors?|distributing|distribution|wholesal(?:e|ers?)|bulk suppl(?:y|iers?)|stockists?|super stockists?"),
+    ("Consumer goods",15,r"fmcg|fast moving consumer goods|grocer(?:y|ies)|consumer goods|snacks?|staples|beverages?|confectionery|packaged foods?|dairy products|personal care|edible oils?|spices|cardamom|biscuits|grocery products|rice bags|pulses|flour"),
     ("Retail customers",15,r"retailers?|retail (?:outlets?|shops?|stores?|channels?|network)|kiranas?|supermarkets?|general trade"),
     ("Delivery rounds",10,r"fleet|delivery|deliveries|routes?|vans?|vehicles?|dispatch(?:es)?"),
     ("Field sales",10,r"field (?:team|sales|reps?)|sales (?:reps?|representatives?|team|force|people)|territor(?:y|ies|ial)|salesmen|beat plans?"),
@@ -78,6 +102,14 @@ PICKS = [
   "Hyderabad-based confectionery importer and distributor operating across India. It describes a retail network and a sales team. A national rollout may be too large.",
   "Does a local distribution partner control collections for a Hyderabad route and have authority to try a pilot?",
   "Look for a single branch or local partner. Defer if all purchasing is centralized."),
+ ("Rozbasket", "https://rozbasket.com/bulk",
+  "Describes recurring wholesale grocery orders, Hyderabad kirana delivery and consolidated GST invoicing.",
+  "When a shop receives several deliveries, how do you match each shortage to the consolidated invoice?",
+  "Check whether a single route needs help with partial deliveries before offering a demo."),
+ ("Nandanaaya Spices", "https://nandanaayaspices.com/",
+  "Describes a Hyderabad wholesale spice business supplying kiranas and supermarkets.",
+  "Are orders delivered on regular local routes or only dispatched in bulk against advance payment?",
+  "Check the route and payment process before suggesting a pilot."),
 ]
 QUESTIONS = [
     ("Dues or returns","How do you link a partial payment or return to the original shop bill?"),
@@ -135,6 +167,12 @@ def rank(rows):
             continue
         title = plain(row.get("title"))[:135]
         desc = plain(row.get("description"))[:460]
+        path = unquote(urlsplit(url).path)
+        if (any(host == d or host.endswith("."+d) for d in EXCLUDE)
+                or host.split(".")[0] in {"blog", "news", "jobs", "careers"}
+                or ARTICLE_PATH.search(path) or EDITORIAL.search(title+" "+desc)
+                or NOISE.search(unquote(path).replace("-", " "))):
+            continue
         if NOISE.search(title+" "+urlsplit(url).path.replace("-"," ")) or re.search(
             r"\b(?:looking for distributors|distributors wanted|job openings|list of distributors|become a distributor)\b", desc, re.I):
             continue
@@ -150,6 +188,8 @@ def rank(rows):
         score = sum(rule[1] for rule,hit in zip(RULES,hits) if hit)
         # A high-priority candidate needs a retail channel AND an operating signal.
         priority = hits[3] and any(hits[4:])
+        if EXPORT.search(text) and not priority:
+            continue
         q = next((q for tag,q in QUESTIONS if tag in tags), "Do you supply shops directly, and how often do you deliver to them?")
         missing = []
         if not hits[3]:
@@ -165,7 +205,7 @@ def rank(rows):
 
 def search(key, theme, client):
     r=client.get(API,headers={"X-Subscription-Token":key,"Accept":"application/json"},
-        params={"q":theme+" NOT site:justdial.com NOT site:indiamart.com NOT site:vanik.com",
+        params={"q":theme+" -site:justdial.com -site:indiamart.com -site:okcredit.in -jobs -software -blog",
                 "country":"IN","search_lang":"en","result_filter":"web","count":20,"text_decorations":"false"})
     if r.status_code!=200:
         hint={401:"Check the Brave key.",403:"Check the Brave key and Web Search plan.",422:"Check the key and query settings.",
@@ -181,7 +221,27 @@ def search(key, theme, client):
     return rank(rows),len(rows)
 
 
-def live(folder,theme):
+def discover(key, themes, client, pause=time.sleep):
+    best, count = {}, 0
+    for i, topic in enumerate(themes):
+        if i:
+            pause(1.1)
+        try:
+            rows, n = search(key, topic, client)
+        except Exception as exc:
+            if not i:
+                raise
+            reason = str(exc) if isinstance(exc, Problem) else "Connection failed."
+            return list(best.values()), count, f"{i} searches completed. {reason}"
+        count += n
+        for row in rows:
+            host = row["host"]
+            if host not in best or order(row) < order(best[host]):
+                best[host] = row
+    return list(best.values()), count, ""
+
+
+def live(folder, themes):
     import httpx
     cache = folder / "brave.dpapi"
     if os.name == "nt" and cache.is_file():
@@ -192,7 +252,226 @@ def live(folder,theme):
     if not key:
         raise Problem("Configure BRAVE_API_KEY or run the Windows daily Leads setup first.")
     with httpx.Client(timeout=30,trust_env=False,follow_redirects=False) as client:
-        return search(key,theme,client)
+        return discover(key,themes,client)
+
+
+# Network checks run without search credentials, proxies, cookies or browser scripts.
+AGENT = "BolcashResearch"
+LIMIT = 450_000
+
+
+class PublicHTTPS(HTTPConnection):
+    def connect(self):
+        addresses = socket.getaddrinfo(self.host, 443, type=socket.SOCK_STREAM)
+        public = []
+        for *_, address in addresses:
+            ip = ipaddress.ip_address(address[0])
+            if (not ip.is_global or ip.is_multicast or ip.is_reserved or
+                    (ip.version == 6 and (ip.ipv4_mapped or ip.sixtofour or ip.teredo
+                                          or ip in ipaddress.ip_network("64:ff9b::/96")))):
+                raise Problem("Non-public destination.")
+            public.append(str(ip))
+        if not public:
+            raise Problem("Name unavailable.")
+        # Connect to the checked address. The original hostname is used for TLS.
+        addr = min(public, key=lambda x: ":" in x)
+        with socket.create_connection((addr, 443), timeout=self.timeout) as raw:
+            self.sock = ssl.create_default_context().wrap_socket(raw, server_hostname=self.host)
+
+
+def fetch_page(url, timeout):
+    parsed = urlsplit(url)
+    if not website(url) or parsed.path.startswith("//"):
+        raise Problem("Unsupported website.")
+    conn = PublicHTTPS(parsed.hostname, 443, timeout=timeout)
+    try:
+        conn.request("GET", parsed.path or "/", headers={
+            "Host":parsed.hostname, "User-Agent":AGENT+"/1.0",
+            "Accept":"text/html,text/plain", "Accept-Encoding":"identity",
+        })
+        response = conn.getresponse()
+        if response.status in (301, 302, 303, 307, 308):
+            return response.status, response.getheader("Location","")
+        if response.status != 200:
+            return response.status, ""
+        if response.getheader("Content-Encoding","identity") != "identity":
+            raise Problem("Unsupported encoding.")
+        if response.headers.get_content_type() not in ("text/plain","text/html","application/xhtml+xml"):
+            raise Problem("Unsupported content.")
+        deadline = time.monotonic()+timeout
+        data = bytearray()
+        while len(data) <= LIMIT:
+            if time.monotonic() > deadline:
+                raise Problem("Page timeout.")
+            chunk = response.read1(min(32768, LIMIT+1-len(data)))
+            if not chunk:
+                break
+            data.extend(chunk)
+        if len(data) > LIMIT and parsed.path == "/robots.txt":
+            raise Problem("Check robots manually.")
+        return 200, data[:LIMIT].decode("utf-8", "replace")
+    finally:
+        conn.close()
+
+
+class CompanyHTML(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.links, self.parts, self.title, self.labels = [], [], [], []
+        self.hidden = None
+        self.heading = False
+
+    def handle_starttag(self, tag, attrs):
+        if self.hidden:
+            return
+        if tag in {"script","style","template","svg","noscript","iframe","form"}:
+            self.hidden = tag
+        elif tag in ("title","h1"):
+            self.heading = True
+        elif tag == "a":
+            href = dict(attrs).get("href") or ""
+            if href.lower().startswith(("tel:","mailto:")):
+                self.labels.append(unquote(href.split("?",1)[0]))
+            elif href:
+                self.links.append(href)
+
+    def handle_endtag(self, tag):
+        if tag == self.hidden:
+            self.hidden = None
+        if tag in ("title","h1"):
+            self.heading = False
+
+    def handle_data(self, data):
+        if not self.hidden and data.strip():
+            self.parts.append(data.strip())
+            if self.heading:
+                self.title.append(data.strip())
+
+
+EMAIL = re.compile(r"(?<![\w.+-])([a-z0-9][a-z0-9._+-]{0,63})@([a-z0-9.-]{1,120}\.[a-z]{2,20})\b", re.I)
+PHONE = re.compile(r"(?<!\d)(?:(?:\+?91|0)[ .()-]*)?((?:[6-9]|40)(?:[ .()-]*\d){8,9})(?!\d)")
+ROLES = {"info","sales","contact","office","orders","hello","enquiry","enquiries","inquiry",
+         "support","business","customercare","care","wholesale","marketing","distribution"}
+
+
+def business_channels(page, host):
+    """Only advertised role or brand mailboxes and labelled Indian phone lines."""
+    brand = host.split(".")[0]
+    text = " ".join(page.parts + page.labels)
+    for local, domain in EMAIL.findall(text.lower()):
+        if ((domain == host and local in ROLES)
+                or (domain in {host, "gmail.com","outlook.com","yahoo.com"}
+                    and len(brand) >= 5 and local.replace(".","") == brand)):
+            yield local+"@"+domain
+    for match in PHONE.finditer(text):
+        digits = re.sub(r"\D","",match.group(1))
+        before = text[max(0,match.start()-40):match.start()]
+        if (len(digits) == 10 and len(set(digits)) >= 3 and digits != "9876543210"
+                and re.search(r"(?:\b(?:tel|call|contact|phone|mobile|whatsapp|office|sales)\b|📞|☎)[\s:|.()-]*(?:us\s+)?(?:on\s+)?$", before, re.I)):
+            yield "+91"+digits
+
+
+def inspect_site(link, fetch=fetch_page):
+    host = website(link)
+    result = dict(contacts={}, pages=[], tags=[], state="Manual check needed")
+    if not host or any(host == d or host.endswith("."+d) for d in EXCLUDE):
+        return result
+    until = time.monotonic()+10
+    policy = {}
+
+    def request(url):
+        left = until-time.monotonic()
+        if left <= 0:
+            raise Problem("Time limit.")
+        return fetch(url, min(left, 3))
+
+    def read(url):
+        for _ in range(3):
+            if website(url) != host:
+                break
+            parts = urlsplit(url)
+            origin = "https://"+parts.hostname
+            url = origin+(parts.path or "/")
+            if origin not in policy:
+                code, content = request(origin+"/robots.txt")
+                if code not in (200, 404, 410) or (code == 200 and "<html" in content.lower()):
+                    break
+                robot = RobotFileParser()
+                robot.parse(content.splitlines())
+                policy[origin] = robot
+            robot = policy[origin]
+            if not robot.can_fetch(AGENT,url) or robot.crawl_delay(AGENT) or robot.request_rate(AGENT):
+                break
+            code, content = request(url)
+            if code == 200:
+                return url, content
+            if code not in (301,302,303,307,308) or not content:
+                break
+            url = urljoin(url, content)
+        raise Problem("Page unavailable.")
+
+    try:
+        parsed = urlsplit(link)
+        root = "https://"+parsed.netloc+"/"
+        pending = [link]
+        if parsed.path not in ("", "/"):
+            pending.append(root)
+        words = []
+        for _ in range(3):
+            if not pending:
+                break
+            target = pending.pop(0)
+            try:
+                url, content = read(target)
+            except (OSError, Problem, ValueError):
+                continue
+            if url in result["pages"]:
+                continue
+            page = CompanyHTML()
+            page.feed(content)
+            heading = " ".join(page.title)
+            text = " ".join(page.parts)
+            if (EDITORIAL.search(heading) or NOISE.search(heading)
+                    or re.search(r"\b(?:erp|crm|saas|software|sales automation)\b",heading,re.I)
+                    or ARTICLE_PATH.search(urlsplit(url).path)):
+                return dict(contacts={}, pages=[], tags=[], state="Excluded")
+            if not text:
+                continue
+            words.append(text)
+            result["pages"].append(url)
+            for channel in business_channels(page, host):
+                if len(result["contacts"]) < 6:
+                    result["contacts"].setdefault(channel, url)
+            for href in page.links[:150]:
+                nxt = urljoin(url, href)
+                path = urlsplit(nxt).path
+                if (website(nxt) == host and re.fullmatch(
+                        r"/(?:contact|reach|about)(?:[-_]?us)?(?:\.html?|\.php)?/?", path, re.I)):
+                    nxt = "https://"+urlsplit(nxt).netloc+path
+                    if nxt not in pending and nxt not in result["pages"]:
+                        pending.insert(0 if "contact" in path.lower() else len(pending), nxt)
+        if words:
+            text = " ".join(words).replace("-"," ")
+            hits = [bool(pattern.search(text)) for pattern in PATTERNS]
+            result["tags"] = [r[0] for r, hit in zip(RULES,hits) if hit]
+            result["state"] = "Company site match" if all(hits[:4]) and any(hits[4:]) else "Partial match"
+    except Exception:
+        # An unavailable third-party site must never cancel the daily review.
+        pass
+    return result
+
+
+def order(row):
+    return (not row["priority"], -row["score"], row["host"])
+
+
+def research_queue(rows, book, inspect=inspect_site):
+    seen = set(book) | {website(p[1]) for p in PICKS}
+    fresh = sorted((row for row in rows if row["host"] not in seen), key=order)
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        for row, evidence in zip(fresh[:5], pool.map(inspect, [r["url"] for r in fresh[:5]])):
+            row["evidence"] = evidence
+    return [r for r in fresh if r.get("evidence",{}).get("state") != "Excluded"]
 
 
 def write(path,data):
@@ -218,7 +497,7 @@ def change_runner(folder, restore=False):
     new = Path(__file__).read_bytes()
     old = target.read_bytes()
     same = signature(old) == signature(new)
-    previous = signature(old) == PREVIOUS_REVIEW
+    previous = signature(old) in (PREVIOUS_REVIEW, REPO_V1)
     if restore:
         if not (same or previous) or not backup.is_file() or signature(backup.read_bytes()) != ORIGINAL:
             raise Problem("Runner or backup differs from the expected version. Nothing changed.")
@@ -249,6 +528,9 @@ def read_book(path):
             not isinstance(v,dict) or v.get("status") not in STATUS or
             not all(isinstance(v.get(i),str) for i in ("name","checked","need")) for k,v in data.items()):
         raise Problem("Review file format is unexpected. No overwrite.")
+    for domain, item in data.items():
+        if normalized_domain(domain) != domain or not valid_record(item, domain):
+            raise Problem("Invalid pipeline data. No changes made.")
     return data
 
 
@@ -274,7 +556,105 @@ def decide(form,allowed,book):
         status="Qualified" if need and form.get("pilot")=="yes" else "Fit verified"
     else:
         status="Do not contact" if choice=="block" else "Not a fit"
-    return host,dict(name=name,status=status,need=need,checked=date.today().isoformat())
+    result = dict(name=name, status=status, need=need, checked=date.today().isoformat())
+    return host, advance(form, book.get(host, {}), result)
+
+STAGES = ("Research", "Contacted", "Replied", "Demo booked", "Demo completed",
+          "Pilot active", "Won", "Lost")
+CLOSED = {"Won","Lost"}
+SEGMENTS = ("Unassigned", "Retailer collections", "Route delivery", "Field sales", "Wholesale")
+
+
+def segment(tags):
+    for signal, group in zip(("Dues or returns","Delivery rounds","Field sales"),SEGMENTS[1:]):
+        if signal in tags:
+            return group
+    return "Wholesale"
+
+
+def valid_record(item, domain):
+    try:
+        date.fromisoformat(item["checked"])
+        if item.get("follow") and "stage" not in item:
+            return False
+        if item.get("follow"):
+            date.fromisoformat(item["follow"])
+        if item.get("contact"):
+            date.fromisoformat(item["contact_date"])
+            if website(item["source_url"]) != domain or not isinstance(item["contact"],str):
+                return False
+        if item.get("segment","Unassigned") not in SEGMENTS or item.get("stage","Research") not in STAGES:
+            return False
+        if item.get("approved") and ("stage" not in item or "segment" not in item):
+            return False
+        if not isinstance(item.get("history",[]),list):
+            return False
+        for event in item.get("history",[]):
+            day, stage = event
+            if stage not in STAGES:
+                return False
+            date.fromisoformat(day)
+        return True
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
+def advance(form, old, result):
+    if result["status"] in STATUS[2:]:
+        return result  # Also discard contacts, reminders and export approval.
+    stage = form.get("stage",old.get("stage","Research"))
+    group = form.get("segment",old.get("segment","Unassigned"))
+    if stage not in STAGES or group not in SEGMENTS:
+        raise Problem("Select a valid stage and customer group.")
+    if stage in STAGES[3:7] and result["status"] != "Qualified":
+        raise Problem("Confirm the problem and pilot agreement before recording a demo, pilot or win.")
+    if stage == "Lost":
+        result["status"] = "Fit verified"
+    due = "" if stage in CLOSED else form.get("follow","")
+    if due:
+        try:
+            due = date.fromisoformat(due).isoformat()
+        except ValueError:
+            raise Problem("Choose a valid follow-up date.") from None
+    if "stage" not in form and "stage" not in old:
+        return result
+    history = list(old.get("history",[]))
+    if stage != old.get("stage"):
+        history.append([result["checked"], stage])
+    result.update(stage=stage, segment=group, follow=due, history=history,
+                  approved=form.get("approved")=="yes")
+    if old.get("contact"):
+        for field in ("contact","source_url","contact_date"):
+            result[field] = old[field]
+    return result
+
+
+def active(book):
+    return {d:r for d,r in book.items() if r["status"] in STATUS[:2]}
+
+
+def due_list(book, today):
+    return sorted((r["follow"], d) for d,r in active(book).items()
+                  if r.get("follow") and r["follow"] <= today and r.get("stage") not in CLOSED)
+
+
+def outcomes(book):
+    """Use resolved results only. Apply learning within the same evidence tier."""
+    stats = {s:[0,0] for s in SEGMENTS}
+    for r in active(book).values():
+        if r.get("stage") in CLOSED:
+            pair = stats[r.get("segment","Unassigned")]
+            pair[0] += int(r["stage"] == "Won")
+            pair[1] += 1
+    return stats
+
+
+def priority(row, evidence, stats):
+    tier = {"Company site match":0, "Partial match":1}.get(evidence.get("state"),2)
+    wins, n = stats[segment(evidence.get("tags") or row["tags"])]
+    feedback = (wins+1)/(n+2) if n >= 5 else 0.5
+    return (tier, not row["priority"], -feedback, -row["score"], row["host"])
+
 
 STYLE="""
 *{box-sizing:border-box}body{margin:0;background:#f4f5f1;color:#132e32;font:16px/1.53 'Segoe UI',Arial,sans-serif}
@@ -292,87 +672,238 @@ input[type=text],select{display:block;width:420px}button{cursor:pointer;backgrou
 footer{margin:30px 0;padding:25px 0;border-top:1px solid #bdcec9}
 """
 
-def form_for(host,action):
-    options="".join(f'<option>{esc(n)}</option>' for n in NEEDS)
-    return f"""<details><summary>Record my independent check</summary>
+STYLE += """
+main{padding-bottom:3rem}nav a:hover,summary:hover{color:#ac5900}
+.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:8px;margin:16px 0}
+.metrics div{background:#10393c;color:white;border-radius:10px;padding:14px 12px;font-size:14px}
+.metrics b{display:block;font-size:26px;color:#ffd381}
+article:target{border-color:#156c66}button:hover{background:#073839}
+address{font-style:normal;padding:10px 0}summary{padding:5px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(270px,100%),1fr));gap:0 15px}
+.grid input,.grid select{width:100%}td,th{text-align:left;padding:7px 10px}
+table{border-collapse:collapse;width:100%;background:#fff}tr{border-bottom:1px solid #ddd}
+"""
+
+
+def anchor(url, text):
+    return f'<a href="{esc(url)}" target="_blank" rel="noopener noreferrer">{esc(text)} ↗</a>'
+
+
+def site_panel(host, evidence, action, offline):
+    if not evidence:
+        if offline:
+            return '<p class="hint">Live mode can check the company website for public business contacts.</p>'
+        return f"""<form method="post" action="{action}">
+        <input type="hidden" name="source" value="{esc(host)}">
+        <button name="operation" value="research">Check company site &amp; contacts</button></form>"""
+    if evidence["state"] == "Excluded":
+        return '<p class="note amber">Likely software or editorial content. Skip this result.</p>'
+    links = " · ".join(anchor(url, urlsplit(url).path or "Home") for url in evidence["pages"])
+    contacts = "".join(f'<div>{esc(value)} · {anchor(url,"Check source")}</div>'
+                       for value,url in evidence["contacts"].items())
+    tags = " · ".join(evidence["tags"])
+    return f"""<div class="note"><b>{esc(evidence["state"])}</b> {links}
+    <p class="hint">{esc(tags)}</p><b>Public business contacts</b>
+    <address>{contacts or "No supported contact found. Check the website manually."}</address>
+    <small>Verify the business and channel before saving. A listing does not grant permission to message.</small></div>"""
+
+
+def choices(values, current):
+    return "".join(f'<option{" selected" if v == current else ""}>{esc(v)}</option>' for v in values)
+
+
+def form_for(host, action, evidence, saved=None, group="Unassigned"):
+    old = saved or {}
+    fit = old.get("status") in STATUS[:2]
+    selected = " selected" if fit else ""
+    check = " checked" if fit else ""
+    pilot = " checked" if old.get("status") == "Qualified" else ""
+    approved = " checked" if old.get("approved") else ""
+    channels = choices(evidence.get("contacts",{}),"")
+    clear = '<label><input type="checkbox" name="remove_contact" value="yes"> Remove saved contact</label>' if old.get("contact") else ""
+    return f"""<details><summary>{"Update review and follow-up" if saved else "Record my independent check"}</summary>
     <form method="post" action="{action}" autocomplete="off">
-    <p class="hint">Use the business's own site or your own conversation. Only your entries are saved on this PC.
-    Do not enter personal contact details. Saving again updates the decision for this domain.</p>
     <input type="hidden" name="source" value="{esc(host)}">
-    <label>Business name <input type="text" name="name" required maxlength="100"></label>
-    <label>Website domain you verified <input type="text" name="domain" placeholder="company.in" required></label>
+    <div class="grid">
+    <label>Business name <input type="text" name="name" value="{esc(old.get('name',''))}" required maxlength="100"></label>
+    <label>Website domain you verified <input type="text" name="domain" value="{esc(host)}" required></label>
     <label>Review outcome<select name="decision" required>
-    <option value="">Choose an outcome</option><option value="fit">Confirm fit using the checks below</option>
-    <option value="no">Not a fit</option><option value="block">Do not contact (keeps this domain excluded)</option></select></label>
-    <label><input type="checkbox" name="identity" value="yes"> I verified this company operates in the Hyderabad area.</label>
-    <label><input type="checkbox" name="trade" value="yes"> It supplies consumer goods to retailers or kiranas.</label>
-    <label><input type="checkbox" name="operations" value="yes"> I confirmed a recurring delivery, stock or collection workflow.</label>
-    <label>Problem confirmed by the business<select name="need"><option value="">No problem confirmed yet</option>{options}</select></label>
-    <label><input type="checkbox" name="pilot" value="yes"> A decision-maker agreed to discuss a pilot.</label>
-    <p class="hint">Qualified requires all three checks, a confirmed problem and agreement to discuss a pilot. Each update requires fresh confirmation.</p>
+    <option value="">Choose an outcome</option><option value="fit"{selected}>Confirm fit using the checks below</option>
+    <option value="no"{" selected" if old.get("status")=="Not a fit" else ""}>Not a fit</option>
+    <option value="block">Do not contact (permanent)</option></select></label>
+    <label>Customer group<select name="segment">{choices(SEGMENTS,old.get("segment",group))}</select></label></div>
+    <p class="hint">Confirm the checks are current. A rejection clears contacts, reminders and tracking for this company.</p>
+    <label><input type="checkbox" name="identity" value="yes"{check}> I verified this company operates in the Hyderabad area.</label>
+    <label><input type="checkbox" name="trade" value="yes"{check}> It supplies consumer goods to retailers or kiranas.</label>
+    <label><input type="checkbox" name="operations" value="yes"{check}> I confirmed a recurring delivery, stock or collection workflow.</label>
+    <label>Problem confirmed by the business<select name="need"><option value="">No problem confirmed yet</option>{choices(NEEDS,old.get('need'))}</select></label>
+    <label><input type="checkbox" name="pilot" value="yes"{pilot}> A decision-maker agreed to discuss a pilot.</label>
+    <p class="hint">Qualified requires all three checks, a confirmed problem and agreement to discuss a pilot.</p>
+    <div class="grid"><label>Sales stage<select name="stage">{choices(STAGES,old.get("stage","Research"))}</select></label>
+    <label>Next follow-up <input type="date" name="follow" value="{esc(old.get('follow',''))}"></label></div>
+    <label>Public contact I checked on the source page<select name="channel">
+    <option value="">Keep current contact, if any</option>{channels}</select></label>
+    <details><summary>Add a business contact manually</summary>
+    <p class="hint">Use only the public business number or role email listed on this website. No private details.</p>
+    <div class="grid"><label>Published Indian phone or business email<input type="text" name="manual" maxlength="160"></label>
+    <label>Source page on this domain<input type="url" name="manual_url" placeholder="https://company.in/contact" maxlength="500"></label></div></details>{clear}
+    <label><input type="checkbox" name="approved" value="yes"{approved}> Include business and progress in the optional Sheets export. Contact details stay local.</label>
     <button>Save my review</button></form></details>"""
 
 
-def render(rows,count,theme,book,action,err="",offline=False):
-    known={website(link) for _,link,*_ in PICKS}
-    picks=[p for p in PICKS if website(p[1]) not in book]
-    new=[r for r in rows if r['host'] not in book and r['host'] not in known]
-    ready=sum(v['status']=="Qualified" for v in book.values())
-    mode="Offline preview" if offline else ("Search unavailable" if err else f"{count} results checked")
-    out=[f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>Bolcash | Hyderabad prospect review</title><style>{STYLE}</style><body>
-    <header><div><strong>BOLCASH &nbsp; / &nbsp; SALES RESEARCH</strong>
-    <h1>Hyderabad prospect review</h1>{esc(theme)} &nbsp; · &nbsp; {date.today().isoformat()} &nbsp; · &nbsp; {mode}</div></header>
-    <main><nav><a href="#start">Researched · {len(picks)}</a><a href="#live">New sites · {len(new)}</a>
-    <a href="#saved">Reviewed · {len(book)}</a><a href="#qualified">Qualified · {ready}</a></nav>
-    <p class="note">Verify the business and the workflow first. Use the question only in a permitted conversation.
-    A company website cannot confirm buying intent. Nothing is sent to anyone.</p>"""]
+def drafts(name, need):
+    topics = {
+        "Retailer dues": ("outstanding retailer bills","షాపుల బకాయిలు"),
+        "Cash and UPI reconciliation": ("cash and UPI matching","నగదు, యూపీఐ లెక్కలు"),
+        "Partial deliveries and returns": ("partial deliveries and returns","పాక్షిక డెలివరీలు, రిటర్నులు"),
+        "Van stock": ("van stock","వాహనంలోని స్టాక్"),
+        "Field sales closeout": ("end-of-day sales totals","రోజు చివరి అమ్మకాల లెక్కలు")
+    }
+    english, telugu = topics.get(need,("delivery records","డెలివరీ లెక్కలు"))
+    brand = esc(name)
+    return f"""<details><summary>English and Telugu demo drafts</summary>
+    <small>Use only in a permitted conversation. Nothing is sent.</small>
+    <p>Hello {brand} team, this is Sharat from Bolcash. Would you like a five-minute walkthrough of {english} using a sample shop?</p>
+    <p lang="te">నమస్కారం {brand} టీమ్, నేను బోల్‌క్యాష్ నుంచి శరత్‌ని. ఒక షాపు ఉదాహరణతో {telugu} బోల్‌క్యాష్‌లో ఎలా చూసుకోవచ్చో ఐదు నిమిషాల్లో చూపించనా?</p></details>"""
+
+
+def dashboard(book, stats):
+    current = active(book)
+    today = date.today().isoformat()
+    due = due_list(book,today)
+    counts = {s:sum(r.get("stage","Research")==s for r in current.values()) for s in STAGES}
+    won = counts["Won"]
+    closed = won+counts["Lost"]
+    metrics = {"Due now":len(due), **counts}
+    cards = "".join(f"<div><b>{n}</b>{key}</div>" for key,n in metrics.items())
+    rate = f"{won/closed:.0%}" if closed else "—"
+    out = [f'<div class="metrics">{cards}</div><p>Win rate among closed deals <b>{rate}</b> · {closed} closed</p>',
+           '<h2 id="due">Follow-ups</h2>']
+    if not due:
+        out.append("<p>No follow-ups due today.</p>")
+    for when, domain in due:
+        r = current[domain]
+        state = "Overdue" if when < today else "Today"
+        out.append(f'<p class="note amber">{state} · {when} · <a href="#site-{esc(domain)}">{esc(r["name"])}</a> · {esc(r["stage"])}</p>')
+    out.append('<details><summary>What is converting?</summary><table><tr><th>Group</th><th>Won</th><th>Lost</th><th>Win rate</th></tr>')
+    for group, (wins,n) in stats.items():
+        rate = f"{wins/n:.0%}" if n else "—"
+        out.append(f'<tr><td>{group}</td><td>{wins}</td><td>{n-wins}</td><td>{rate}</td></tr>')
+    out.append('</table><p>After five closed decisions in a group, its win rate with one extra win and one extra loss helps order similar prospects within the same evidence tier.</p></details>')
+    return "".join(out)
+
+
+def render(rows,count,theme,book,action,err="",offline=False,evidence=None):
+    if evidence is None:
+        evidence = {r["host"]: r["evidence"] for r in rows if "evidence" in r}
+    known = {website(p[1]) for p in PICKS}
+    picks = [p for p in PICKS if website(p[1]) not in book]
+    stats = outcomes(book)
+    new = [r for r in rows if r["host"] not in book and r["host"] not in known
+           and evidence.get(r["host"],{}).get("state") != "Excluded"]
+    new.sort(key=lambda r: priority(r,evidence.get(r["host"],{}),stats))
+    ready = sum(v["status"]=="Qualified" for v in book.values())
+    mode = "Offline" if offline else f"{count} search results checked"
+    out = [f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Bolcash | Hyderabad sales</title><style>{STYLE}</style><body>
+    <header><div><strong>BOLCASH &nbsp; / &nbsp; CUSTOMER ACQUISITION</strong>
+    <h1>Hyderabad sales review</h1>{esc(theme)} &nbsp; · &nbsp; {date.today().isoformat()} &nbsp; · &nbsp; {mode}</div></header>
+    <main><nav><a href="#due">Follow-ups</a><a href="#live">New sites · {len(new)}</a>
+    <a href="#start">Starting list · {len(picks)}</a><a href="#saved">Reviewed · {len(book)}</a>
+    <a href="#qualified">Qualified · {ready}</a><a href="#finish">Finish</a></nav>"""]
     if err:
         out.append('<p class="note amber">'+esc(err)+'</p>')
-    out.append('<h2 id="start">Start with these companies</h2><p class="hint">Selected from company websites on 30 December 2026. Check whether these details are still current. Separate from today’s search.</p>')
-    for name,link,evidence,question,demo in picks:
-        host=website(link)
-        out.append(f"""<article><span class="tag">Company website</span><h3>{esc(name)}</h3>
-        <a href="{esc(link)}" target="_blank" rel="noopener noreferrer">{esc(host)} ↗</a>
-        <p>{esc(evidence)}</p><div class="question"><b>Ask</b> &nbsp; {esc(question)}</div>
-        <p><b>Demo decision</b> &nbsp; {esc(demo)}</p>{form_for(host,action)}</article>""")
-    if not picks:
-        out.append("<p>All four initial companies have been reviewed.</p>")
+    out.append(dashboard(book,stats))
     out.append("""<h2 id="live">New sites from Brave Search</h2>
-    <p class="hint">One topic rotates daily. These are leads to check. The score measures text matches, not purchase probability.</p>
-    <details><summary>How priority works</summary>One page must mention the Hyderabad area (20), distribution or wholesale (20)
-    and consumer goods (15). Retail customers add 15. Delivery, field sales and collections or returns add 10 each.
-    Priority also requires a retail channel and at least one of those three workflows.
-    Only the strongest page per host is shown. Known directory domains and common recruiting pages are screened out.
-    A match can still be wrong.</details>""")
+    <details><summary>How priority works</summary>Search matches need Hyderabad, distribution and consumer goods.
+    We check up to five new sites for retailer and workflow evidence. Scores reflect the search text only.
+    Confirm each business and its needs yourself. No messages are sent.</details>""")
     if not new:
-        out.append("<p class='note'>"+("Live search skipped." if offline or err else "No new matching domains this run. Known companies and previously reviewed sites are omitted.")+"</p>")
+        out.append("<p>"+("Offline review. No websites requested." if offline else "No new matching businesses to show.")+"</p>")
     for r in new:
-        tier="Check first" if r["priority"] else "Missing evidence"
-        chips="".join(f'<span class="tag">{esc(tag)}</span>' for tag in r["tags"])
-        out.append(f"""<article><span class="tag amber">{tier} · {r['score']}/100</span><h3>{esc(r['title'])}</h3>
-        <a href="{esc(r['url'])}" target="_blank" rel="noopener noreferrer">{esc(r['host'])} ↗</a>
-        <p>{esc(r['description'])}</p>{chips}<p class="hint">{esc(r['gap'])}</p>
+        host = r["host"]
+        ev = evidence.get(host,{})
+        chips = "".join(f'<span class="tag">{esc(tag)}</span>' for tag in r["tags"])
+        out.append(f"""<article id="site-{esc(host)}"><span class="tag amber">Search match · {r['score']}/100</span><h3>{esc(r['title'])}</h3>
+        {anchor(r["url"],host)}<p>{esc(r["description"])}</p>{chips}
+        {site_panel(host,ev,action,offline)}
         <div class="question"><b>Ask</b> &nbsp; {esc(r['question'])}</div>
-        {form_for(r['host'],action)}</article>""")
-    out.append('<h2 id="saved">My reviews</h2><p class="hint" id="qualified">Only your own decisions are kept here. They are separate from Google Sheets.</p>')
+        {form_for(host,action,ev,group=segment(ev.get("tags") or r["tags"]))}</article>""")
+    out.append('<h2 id="start">Starting companies</h2><p class="hint">Separate from the daily search. Confirm current details before saving.</p>')
+    for name,link,summary,question,demo in picks:
+        host = website(link)
+        ev = evidence.get(host,{})
+        out.append(f"""<article id="site-{esc(host)}"><h3>{esc(name)}</h3>
+        {anchor(link,host)}<p>{esc(summary)}</p>{site_panel(host,ev,action,offline)}
+        <div class="question"><b>Ask</b> &nbsp; {esc(question)}</div><p>{esc(demo)}</p>
+        {form_for(host,action,ev,group=segment(ev.get("tags",[])))}</article>""")
+    out.append('<h2 id="saved">My reviews</h2><div id="qualified"></div>')
     if not book:
         out.append("<p>No reviews saved yet.</p>")
-    for host,r in sorted(book.items(),key=lambda item:(STATUS.index(item[1]["status"]),item[0])):
-        update="" if r['status']=="Do not contact" else form_for(host,action)
-        out.append(f"""<article><span class="tag">{esc(r['status'])}</span> <small>{esc(r['checked'])}</small>
-        <h3>{esc(r['name'])}</h3><p>{esc(host)}</p><p>{esc(r['need'])}</p>{update}</article>""")
-    out.append(f"""<footer><form method="post" action="{action}close"><button>Finish review</button></form>
-    <p class="hint">Finish to stop the local session and discard search results. The session also ends after four hours.
-    Your own reviews remain saved. No auto-posting or outreach.</p></footer></main></body></html>""")
+    for host,r in sorted(book.items(),key=lambda pair:(STATUS.index(pair[1]["status"]),pair[1].get("follow") or "9999",pair[0])):
+        ev = evidence.get(host,{})
+        out.append(f'<article id="site-{esc(host)}"><span class="tag">{esc(r["status"])}</span> <small>{esc(r["checked"])}</small><h3>{esc(r["name"])}</h3>')
+        if r["status"] in STATUS[:2]:
+            stage = r.get("stage","Research")
+            out.append(f'<p>{anchor("https://"+host+"/",host)} · <b>{stage}</b> · {esc(r["need"])}</p>')
+            if r.get("follow"):
+                out.append(f'<p>Next follow-up · {esc(r["follow"])}</p>')
+            if r.get("contact"):
+                out.append(f'<p>{esc(r["contact"])} · {anchor(r["source_url"],"Source")} · checked {esc(r["contact_date"])}</p>')
+            if stage not in CLOSED:
+                out.append(site_panel(host,ev,action,offline))
+                out.append(drafts(r["name"], r["need"]))
+            if r.get("history"):
+                out.append('<details><summary>Stage history</summary>'+ "".join(
+                    f'<p>{esc(day)} · {esc(step)}</p>' for day,step in r["history"])+'</details>')
+        else:
+            out.append(f'<p>{esc(host)}</p>')
+        if r["status"] != "Do not contact":
+            out.append(form_for(host,action,ev,r))
+        out.append("</article>")
+    out.append(f"""<footer id="finish"><form method="post" action="{action}close"><button>Finish review</button></form>
+    <p class="hint">Only your saved decisions and selected contacts remain on this computer. This session expires after four hours.</p></footer></main></body></html>""")
     return "".join(out)
+
+
+def save_channel(domain, decision, form, evidence):
+    if decision["status"] not in STATUS[:2]:
+        return
+    if form.get("remove_contact") == "yes":
+        for field in ("contact", "source_url", "contact_date"):
+            decision.pop(field, None)
+        return
+    manual = form.get("manual","").strip()
+    channel = form.get("channel")
+    if manual:
+        entry = form.get("manual_url","").strip()
+        if channel or website(entry) != domain or "?" in entry or "#" in entry:
+            raise Problem("Provide one business contact and a matching HTTPS page without tracking parameters.")
+        if not (EMAIL.fullmatch(manual) or PHONE.fullmatch(manual)):
+            raise Problem("Enter a published business email or Indian phone number.")
+        page = CompanyHTML()
+        page.parts = ["Contact: "+manual]
+        channel = next(business_channels(page,domain),None)
+        if not channel:
+            raise Problem("Use a role address on the business domain or an Indian business line.")
+    elif channel:
+        entry = evidence.get("contacts",{}).get(channel)
+        if not entry or website(entry) != domain:
+            raise Problem("Check this contact on the company site first.")
+    else:
+        return
+    decision.update(contact=channel, source_url=entry, contact_date=date.today().isoformat())
 
 
 def server_for(folder,rows,count,theme,err="",offline=False):
     path=folder/"reviews.json"
     lock=threading.Lock()
     book=read_book(path)
+    evidence = {r["host"]: r["evidence"] for r in rows if "evidence" in r}
     allowed=set(book)|{r["host"] for r in rows}|{website(p[1]) for p in PICKS}
+    sites = {domain: "https://"+domain+"/" for domain in book}
+    sites.update({r["host"]:r["url"] for r in rows})
+    sites.update({website(p[1]):p[1] for p in PICKS})
     route="/"+secrets.token_urlsafe(24)+"/"
     finished=threading.Event()
     class Handler(BaseHTTPRequestHandler):
@@ -397,7 +928,7 @@ def server_for(folder,rows,count,theme,err="",offline=False):
             if not self.valid() or self.path!=route:
                 return self.answer(404)
             with lock:
-                page=render(rows,count,theme,book,route,err,offline)
+                page=render(rows,count,theme,book,route,err,offline,evidence)
             self.answer(200,page)
         def do_POST(self):
             if not self.valid() or self.path not in (route,route+"close") or self.headers.get("Origin") != origin:
@@ -410,16 +941,27 @@ def server_for(folder,rows,count,theme,err="",offline=False):
                 n=int(self.headers.get("Content-Length","0"))
                 if not 0<n<=4096 or self.headers.get_content_type()!="application/x-www-form-urlencoded":
                     return self.answer(400)
-                form={k:v[0] for k,v in parse_qs(self.rfile.read(n).decode(),max_num_fields=14).items()}
+                form={k:v[0] for k,v in parse_qs(self.rfile.read(n).decode(),max_num_fields=24).items()}
                 with lock:
                     if read_book(path)!=book:
                         raise Problem("Another review window changed the file. Reopen this review before saving.")
+                    source = form.get("source", "")
+                    if form.get("operation") == "research":
+                        if offline or source not in allowed or book.get(source, {}).get("status") in STATUS[2:]:
+                            raise Problem("Site checks require an active prospect in live mode.")
+                        if source not in evidence:
+                            evidence[source] = inspect_site(sites[source])
+                        return self.answer(303, location=route+"#site-"+source)
                     domain,decision=decide(form,allowed,book)
+                    if (decision["status"] in STATUS[:2] and
+                            evidence.get(domain,{}).get("state") == "Excluded"):
+                        raise Problem("Excluded page. Verify the distributor on its own website.")
+                    save_channel(domain, decision, form, evidence.get(domain,{}))
                     updated=dict(book)
                     updated[domain]=decision
                     write(path,json.dumps(updated,indent=2,ensure_ascii=False).encode("utf-8"))
                     book.update(updated)
-                self.answer(303,location=route+"#saved")
+                self.answer(303,location=route+"#site-"+domain)
             except Problem as e:
                 self.answer(400,f"<p>{esc(str(e))}</p><p>Press Alt + Left to return to the review.</p>")
             except (ValueError,OSError):
@@ -437,6 +979,8 @@ def console(msg):
 
 
 def add_options(parser):
+    parser.add_argument("--queries", type=int, choices=range(1, len(THEMES)+1),
+                        help="Brave searches per run (default 1). Save for the existing task with --install.")
     mode=parser.add_mutually_exclusive_group()
     mode.add_argument("--offline",action="store_true",help="Review starting companies and past checks without a search")
     mode.add_argument("--install",action="store_true",help="After a successful search back up and replace the original runner")
@@ -464,11 +1008,20 @@ def main(args=None):
             return 0
         if args.install and not (folder / "brave.dpapi").is_file():
             raise Problem("The daily task needs the Windows-protected Brave key. No changes made.")
-        theme,query=THEMES[date.today().weekday()]
+        budget = folder/"search-budget.txt"
+        limit = args.queries
+        if limit is None:
+            limit = int(budget.read_text("ascii")) if budget.exists() and not args.offline else 1
+        if not 1 <= limit <= len(THEMES):
+            raise Problem("Invalid search budget. Use --queries 1.")
+        topics = [THEMES[(date.today().toordinal()+i) % len(THEMES)] for i in range(limit)]
+        theme = topics[0][0] if limit == 1 else f"Up to {limit} searches"
+        book = read_book(folder/"reviews.json")
         rows,count,err=[],0,""
         if not args.offline:
             try:
-                rows,count=live(folder,query)
+                rows,count,err=live(folder,[t[1] for t in topics])
+                rows = research_queue(rows, book)
             except Problem as error:
                 err=str(error)
             except ImportError:
@@ -483,6 +1036,9 @@ def main(args=None):
             if args.install and not err:
                 try:
                     console(change_runner(folder))
+                    if args.queries is not None:
+                        write(budget, str(limit).encode("ascii"))
+                    console(f"Scheduled search budget per run: {limit}")
                 except Problem as issue:
                     err = str(issue)
             if err:
