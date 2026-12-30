@@ -10,10 +10,11 @@ Run `python -m bots live` after installing the requirements. This checks the Bol
 
 ## Qualify distributor prospects
 
-Use `python -m bots qualify --offline` for a local browser review of four Hyderabad businesses.
+Use `python -m bots qualify --offline` for a local browser review of six starting businesses, follow-ups and conversions.
 For live search, verification criteria and an optional Windows task upgrade, see the
 [Leads guide](bots/lead_generation/README.md).
-The command keeps research separate from the CRM and never sends messages.
+Review public business contacts with sources, record verified needs and track demos, pilots and wins.
+The command keeps research separate from the CRM and never sends messages. A separate, optional Sheets command exports approved progress only.
 
 ## Windows demo quick start
 
