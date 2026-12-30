@@ -8,6 +8,13 @@ Run `python -m bots live` after installing the requirements. This checks the Bol
 
 [Connect the website waitlist, CRM, WhatsApp exports, Google Play, Search Console and other sources](LIVE.md). Private data sources are opt-in. Live mode creates a local review queue. It never sends messages or publishes.
 
+## Qualify distributor prospects
+
+Use `python -m bots qualify --offline` for a local browser review of four Hyderabad businesses.
+For live search, verification criteria and an optional Windows task upgrade, see the
+[Leads guide](bots/lead_generation/README.md).
+The command keeps research separate from the CRM and never sends messages.
+
 ## Windows demo quick start
 
 Use Python 3.12. In PowerShell inside this repository run these commands in order.
