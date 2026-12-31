@@ -171,25 +171,26 @@ def add_options(parser):
     commands = parser.add_subparsers(dest="action", required=True)
     setup = commands.add_parser("setup",help="Authorize the outreach mailbox and sync")
     setup.add_argument("--client",type=Path)
-    setup.add_argument("--compose",action="store_true",help="Also request Gmail draft access")
+    setup.add_argument("--compose",action="store_true",help="Disabled for distributor outreach")
     setup.add_argument("--daily-at",metavar="HH:MM")
     commands.add_parser("sync",help="Refresh local Gmail events")
     commands.add_parser("status",help="Show cached events without signing in")
-    make = commands.add_parser("draft",help="Preview one email locally, or save an unsent draft")
+    make = commands.add_parser("draft",help="Disabled. Use zoho draft")
     make.add_argument("domain")
     make.add_argument("--video",type=Path,default=DEFAULT_VIDEO)
     make.add_argument("--follow-up",action="store_true")
-    make.add_argument("--create",action="store_true",help="Create a draft in Gmail after fresh sync")
+    make.add_argument("--create",action="store_true",help=argparse.SUPPRESS)
     make.add_argument("--confirm-permission",action="store_true")
 
 
 def run(folder,args):
+    if args.action=="draft" or getattr(args,"compose",False):
+        raise q.Problem("Use python -m bots zoho draft for distributor outreach. Gmail drafting is disabled.")
+    if (folder/"zoho-activity.json").exists():
+        raise q.Problem("Zoho Mail is active. Use python -m bots zoho sync or status.")
     book = q.read_book(folder/"reviews.json")
-    if args.action=="status" or (args.action=="draft" and not args.create):
+    if args.action=="status":
         state = q.mail_state(folder)
-        if args.action=="draft":
-            draft(folder,None,book,state,args)
-            return
     else:
         cred = credentials(folder,args)
         with httpx.Client(headers={"Authorization":"Bearer "+cred.token},
@@ -197,9 +198,6 @@ def run(folder,args):
             api = Gmail(client)
             state = sync(folder,api,book)
             save_token(folder,cred)
-            if args.action=="draft":
-                draft(folder,api,book,state,args)
-                return
         if args.action=="setup" and args.daily_at:
             schedule(args.daily_at)
     print("Last successful Gmail sync:",state.get("updated","not connected"))

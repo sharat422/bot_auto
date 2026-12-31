@@ -9,7 +9,7 @@ This runs the full daily workflow and prints the leads section. No outbound acti
 
 ## Distributor lead qualification
 
-[Regional search and optional Gmail setup](OUTREACH.md) covers the new area selector, inbox checks, local suppression and unsent drafts.
+[Regional search and Zoho Mail setup](OUTREACH.md) covers the new area selector, inbox checks, local suppression and unsent drafts.
 
 Run from the root of the repository in PowerShell with Python 3.12.
 The review runs as a separate command so existing CRM and dashboard runs keep their behavior.

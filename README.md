@@ -16,7 +16,7 @@ For live search, verification criteria and an optional Windows task upgrade, see
 Review public business contacts with sources, record verified needs and track demos, pilots and wins.
 The command keeps research separate from the CRM and never sends messages. A separate, optional Sheets command exports approved progress only.
 
-[Set up regional discovery and Gmail](bots/lead_generation/OUTREACH.md) to rotate searches across Telangana and Andhra Pradesh, check prior outreach, and prepare unsent demo or follow-up drafts.
+[Set up regional discovery and Zoho Mail](bots/lead_generation/OUTREACH.md) to rotate searches across Telangana and Andhra Pradesh, check prior outreach, and prepare unsent demo or follow-up drafts.
 
 ## Windows demo quick start
 

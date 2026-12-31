@@ -30,6 +30,7 @@ from urllib.parse import parse_qs, urlsplit, urljoin, unquote
 import webbrowser
 
 # Known standalone releases. Never overwrite an independently edited task.
+ACQUISITION_V3 = "997ab3d3e30950c4df5de751ef4ca4aeaf2d538c7bda541d5b469622bda140e5"
 ACQUISITION_V2 = "160d52d4e865bb53351382d668c37010816d22af0721aae86625fbdd21e0068a"
 PREVIOUS_REVIEW = "6324504ff295f624a7fbe7e28df867f931ff8fb2ecf698f9533758335ec595e4"
 ACQUISITION_V1 = "b92566a1653463cf027c51c04e8d6919be30f7d470d6d679a9fcfd79da3b3ba3"
@@ -627,7 +628,7 @@ def change_runner(folder, restore=False):
     new = Path(__file__).read_bytes()
     old = target.read_bytes()
     same = signature(old) == signature(new)
-    previous = signature(old) in (PREVIOUS_REVIEW, REPO_V1, ACQUISITION_V1, ACQUISITION_V2)
+    previous = signature(old) in (PREVIOUS_REVIEW, REPO_V1, ACQUISITION_V1, ACQUISITION_V2, ACQUISITION_V3)
     if restore:
         if not (same or previous) or not backup.is_file() or signature(backup.read_bytes()) != ORIGINAL:
             raise Problem("Runner or backup differs from the expected version. Nothing changed.")
@@ -940,7 +941,7 @@ def eligible(domain, book, state, follow=False):
             raise Problem("Related email activity found. Review manually.")
     record = records.get(domain,{})
     if any(record.get(k) for k in ("stop","bounce","reply","hold","draft")):
-        raise Problem("Existing draft, response, delivery issue or opt-out. Review Gmail.")
+        raise Problem("Existing draft, response, delivery issue or opt-out. Review the mailbox.")
     history = [stage for day,stage in lead.get("history",[])]
     if follow:
         if (record.get("count")!=1 or not record.get("campaign") or not record.get("confirmed") or record.get("recipient")!=key
@@ -979,7 +980,9 @@ def email_text(lead, follow):
 
 
 def mail_state(folder):
-    path = folder/"gmail-activity.json"
+    path = folder/"zoho-activity.json"
+    if not path.exists():
+        path = folder/"gmail-activity.json"
     if not path.exists():
         return {}
     state = json.loads(path.read_text("utf-8"))
@@ -987,18 +990,18 @@ def mail_state(folder):
             not isinstance(state.get("records"),dict) or not isinstance(state.get("blocked"),list)
             or any(normalized_domain(h)!=h or not h or not isinstance(row,dict)
                    for h,row in state["records"].items())):
-        raise Problem("Invalid Gmail activity. Check the local file before continuing.")
+        raise Problem("Invalid mail activity. Check the local file before continuing.")
     return state
 
 
 def mail_label(row):
     labels = {"sent":"First sent","last":"Last sent","reply":"Replied","bounce":"Delivery issue",
-              "hold":"Check inbox","stop":"Do not contact","draft":"Draft in Gmail"}
+              "hold":"Check inbox","stop":"Do not contact","draft":"Existing draft"}
     parts = [label+" "+str(row[k]) for k,label in labels.items()
              if row.get(k) and not (k=="last" and row["last"]==row.get("sent"))]
     if (not row.get("draft") and ((row.get("intro_reserved") and not row.get("sent"))
                                   or (row.get("follow_reserved") and row.get("count",0)<2))):
-        parts.append("Draft reserved. Check Gmail before proceeding.")
+        parts.append("Draft reserved. Check drafts before proceeding.")
     return " / ".join(parts)
 
 
@@ -1032,15 +1035,16 @@ def mail_panel(state):
         return ""
     names = {website(p[1]):p[0] for p in PICKS}
     rows = state["records"]
-    out = ['<h2 id="gmail">Gmail activity</h2><p class="hint">Last successful sync '+
-           esc(state["updated"])+'. Sent dates use this PC’s time zone. Check held conversations in Gmail.</p>']
+    provider = "Zoho Mail" if state.get("provider")=="zoho" else "Gmail"
+    out = [f'<h2 id="mail">{provider} activity</h2><p class="hint">Last successful sync '+
+           esc(state["updated"])+'. Sent dates use this PC’s time zone. Check held conversations in your mailbox.</p>']
     for domain, row in sorted(rows.items()):
         label = mail_label(row)
         if label:
             out.append('<p class="note'+(' amber' if mail_hold(row) else '')+'"><b>'+
                        esc(names.get(domain,domain))+'</b> &nbsp; '+esc(label)+'</p>')
     if not rows:
-        out.append("<p>No matching Gmail activity.</p>")
+        out.append("<p>No matching email activity.</p>")
     return "".join(out)
 
 
@@ -1163,7 +1167,7 @@ def render(rows,count,theme,book,action,err="",offline=False,evidence=None,mail=
                     out.append(f'<details><summary>{kind} email preview</summary>'
                                f'<p style="white-space:pre-wrap">{esc(email_text(r,follow))}</p>'
                                f'<small>Local preview only. Check eligibility in PowerShell.</small>'
-                               f'<p><code>python -m bots gmail draft {esc(host)}{option}</code></p></details>')
+                               f'<p><code>python -m bots zoho draft {esc(host)}{option}</code></p></details>')
                 if stage=="Research" and not event:
                     out.append(drafts(r["name"], r["need"]))
             if r.get("history"):
@@ -1175,7 +1179,7 @@ def render(rows,count,theme,book,action,err="",offline=False,evidence=None,mail=
             out.append(form_for(host,action,ev,r))
         out.append("</article>")
     out.append(f"""<footer id="finish"><form method="post" action="{action}close"><button>Finish review</button></form>
-    <p class="hint">Reviews and any connected Gmail activity stay on this computer. This session expires after four hours.</p></footer></main></body></html>""")
+    <p class="hint">Reviews and any connected mail activity stay on this computer. This session expires after four hours.</p></footer></main></body></html>""")
     return "".join(out)
 
 
@@ -1263,7 +1267,7 @@ def server_for(folder,rows,count,theme,err="",offline=False):
                     mail = mail_state(folder)
                     event = mail.get("records",{}).get(source,{})
                     if event.get("stop") and form.get("decision")!="block":
-                        raise Problem("Gmail opt-out. Do not contact this company.")
+                        raise Problem("Email opt-out. Do not contact this company.")
                     if form.get("operation") == "research":
                         if offline or source not in allowed or book.get(source, {}).get("status") in STATUS[2:]:
                             raise Problem("Site checks require an active prospect in live mode.")

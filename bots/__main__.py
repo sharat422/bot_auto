@@ -23,8 +23,9 @@ def main():
     job.add_argument('--only',help='Display one section of a full run')
     from .live import add_live, execute
     add_live(sub)
-    from .lead_generation import qualified, gmail
-    gmail.add_options(sub.add_parser("gmail", help="Sync distributor email and prepare unsent drafts"))
+    from .lead_generation import qualified, gmail, zoho
+    zoho.add_options(sub.add_parser("zoho", help="Sync Zoho Mail and prepare unsent distributor drafts"))
+    gmail.add_options(sub.add_parser("gmail", help="Legacy Gmail history only"))
     qualified.add_options(sub.add_parser("qualify", help="Review distributor prospects locally"))
     correction=sub.add_parser('propose')
     correction.add_argument('agent',choices=['marketing','sales','seo','support','monitoring'])
@@ -42,6 +43,8 @@ def main():
     sub.add_parser('serve')
     args=parser.parse_args()
     # Keep Brave research out of the dashboard database.
+    if args.command == "zoho":
+        sys.exit(zoho.main(args))
     if args.command == "gmail":
         sys.exit(gmail.main(args))
     if args.command == "qualify":
