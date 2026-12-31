@@ -23,8 +23,9 @@ def main():
     job.add_argument('--only',help='Display one section of a full run')
     from .live import add_live, execute
     add_live(sub)
-    from .lead_generation import qualified
-    qualified.add_options(sub.add_parser("qualify", help="Review Hyderabad distributor prospects locally"))
+    from .lead_generation import qualified, gmail
+    gmail.add_options(sub.add_parser("gmail", help="Sync distributor email and prepare unsent drafts"))
+    qualified.add_options(sub.add_parser("qualify", help="Review distributor prospects locally"))
     correction=sub.add_parser('propose')
     correction.add_argument('agent',choices=['marketing','sales','seo','support','monitoring'])
     correction.add_argument('topic')
@@ -41,6 +42,8 @@ def main():
     sub.add_parser('serve')
     args=parser.parse_args()
     # Keep Brave research out of the dashboard database.
+    if args.command == "gmail":
+        sys.exit(gmail.main(args))
     if args.command == "qualify":
         sys.exit(qualified.main(args))
     if args.db is None:
