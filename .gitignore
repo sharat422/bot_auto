@@ -17,6 +17,7 @@ private/
 *credentials*.json
 client_secret*.json
 gmail*.json
+zoho*.json
 reviews.json
 *.eml
 Bolcash-Email-Log*.xlsx
