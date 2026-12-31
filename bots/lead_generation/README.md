@@ -7,7 +7,9 @@ Ranks businesses by distributor fit, source, team and credit sales. Optional dis
 From the repository root, run `python -m bots run --only leads` to see this bot's sample results.
 This runs the full daily workflow and prints the leads section. No outbound actions are enabled.
 
-## Hyderabad lead qualification
+## Distributor lead qualification
+
+[Regional search and optional Gmail setup](OUTREACH.md) covers the new area selector, inbox checks, local suppression and unsent drafts.
 
 Run from the root of the repository in PowerShell with Python 3.12.
 The review runs as a separate command so existing CRM and dashboard runs keep their behavior.
@@ -74,7 +76,7 @@ python -m bots qualify --restore
 
 ### Search volume and website checks
 
-The bot rotates through 12 Hyderabad and Secunderabad topics. A search checks up to 20 results per topic. It filters known directories, competitors, articles, jobs and exporter listings without local retail and operational signals. Search scores describe keyword matches. The strongest page per hostname is retained in memory. For a site match, one page must show a name consistent with its domain, direct supply evidence, geography, trade, consumer goods, retail customers and an operating signal. The bot excludes known publishers and directories, closed outlets, dealer recruitment, agencies, transport offers and business-sale listings. It hides automatically extracted contacts until the site passes this check. Click **Review business evidence** to see why a business appeared, then check the public contact source. Short names, initials and different brand domains can require manual review. It is still a research suggestion.
+The bot rotates through 12 topics. The default area is Hyderabad and Secunderabad. Choose a wider area with the regional setup above. A search checks up to 20 results per topic. It filters known directories, competitors, articles, jobs and exporter listings without local retail and operational signals. Search scores describe keyword matches. The strongest page per hostname is retained in memory. For a site match, one page must show a name consistent with its domain, direct supply evidence, geography, trade, consumer goods, retail customers and an operating signal. The bot excludes known publishers and directories, closed outlets, dealer recruitment, agencies, transport offers and business-sale listings. It hides automatically extracted contacts until the site passes this check. Click **Review business evidence** to see why a business appeared, then check the public contact source. Short names, initials and different brand domains can require manual review. It is still a research suggestion.
 
 The live run visits up to five new domains for evidence and public contact details. Further checks require a click. The checker uses HTTPS, checks robots rules, rejects nonpublic addresses and off-domain redirects, and examines up to three pages per domain. Restricted, large or JavaScript-only websites may require manual review. It looks for a narrow set of business mailboxes and labelled Indian telephone numbers. It cannot verify deliverability, ownership or buying intent. The offline command makes no network requests.
 
@@ -101,7 +103,7 @@ python -m bots.lead_generation.pipeline_sheets
 ### Tests
 
 ```powershell
-python -m unittest tests.test_qualified_leads tests.test_acquisition -v
+python -m unittest tests.test_qualified_leads tests.test_acquisition tests.test_distributor_sources tests.test_outreach -v
 ```
 
 Tests use temporary files, synthetic websites and API responses, and a local HTTP server.
