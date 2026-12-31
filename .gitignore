@@ -11,3 +11,12 @@ private/
 *.mp3
 *.pem
 .DS_Store
+
+# Never commit local OAuth clients, tokens or outreach data.
+*.dpapi
+*credentials*.json
+client_secret*.json
+gmail*.json
+reviews.json
+*.eml
+Bolcash-Email-Log*.xlsx
