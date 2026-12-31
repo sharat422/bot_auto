@@ -1,4 +1,4 @@
-# Bolcash distributor discovery and Gmail
+# Bolcash distributor discovery and Zoho Mail
 
 Use the Windows account and Python environment that run the existing Leads task. Close any previous review with **Finish review**. Keep the existing Brave key, Google Sheets credentials and Search Console login in place.
 
@@ -8,8 +8,8 @@ Open PowerShell and run the following after updating the repository.
 
 ```powershell
 Set-Location "$HOME\repos_ind\bot_auto"
-python -m pip install -r requirements-gmail.txt
-python -m unittest tests.test_qualified_leads tests.test_acquisition tests.test_distributor_sources tests.test_outreach
+python -m pip install -r requirements.txt pywin32
+python -m unittest tests.test_qualified_leads tests.test_acquisition tests.test_distributor_sources tests.test_outreach tests.test_zoho
 python -m bots qualify --offline
 ```
 
@@ -40,84 +40,80 @@ Click **Finish review**. Installation checks the known runner and backup. It lea
 | andhra | Vijayawada, Visakhapatnam, Guntur, Tirupati, Kurnool, Rajahmundry, Nellore and Kakinada |
 | both | All 15 areas in rotation. Three searches a day cover the list in five consecutive days. |
 
-To switch back, use `python -m bots qualify --install --region hyderabad --queries 1`. Each search uses Brave quota. Repeating the same command on the same local day repeats the search topics. Only previous reviews and matched Gmail activity are remembered. Unsaved search results can reappear.
+To switch back, use `python -m bots qualify --install --region hyderabad --queries 1`. Each search uses Brave quota. Repeating the same command on the same local day repeats the search topics. Only previous reviews and matched Zoho Mail activity are remembered. Unsaved search results can reappear.
 
-## 3. Connect the Gmail account used to send your emails
+## 3. Connect Zoho Mail on Windows
 
-1. Open [Gmail API in Bolcash AI Bots](https://console.cloud.google.com/apis/library/gmail.googleapis.com?project=bolcash-ai-bots). Click **Enable** if needed.
-2. Open [Google Auth Platform → Clients](https://console.cloud.google.com/auth/clients?project=bolcash-ai-bots). Click **Create client**. Select **Desktop app**, name it **Bolcash Leads** and click **Create**. Download its JSON file. If the app is in Testing, add the sending account under **Audience → Test users**.
-3. In File Explorer, paste `%LOCALAPPDATA%\Bolcash` into the address bar. Move the downloaded file here and rename it `gmail_client.json`. Check that the filename has only one .json extension. Leave google_credentials.json and the SEO files unchanged. Keep all keys and tokens private.
-4. Start in read-only mode. Choose the mailbox that actually sent the distributor emails. Check the account carefully because the first successful sync binds this local history to that account.
+Use your designated Bolcash Zoho mailbox. This version saves unsent messages to **Zoho Mail → Drafts**. You send them yourself from Zoho after reviewing the From address, recipient and content. The CLI no longer creates Gmail drafts. No Gmail API setup, SMTP password or Google Cloud client is needed for Zoho.
+
+1. Sign in to [Zoho Mail](https://mail.zoho.com/) with the Bolcash mailbox. Open **Settings → Mail Accounts** and click the primary email address. Under **IMAP**, turn on **IMAP Access** and click **Save**. Check that **Inbox**, **Sent** and **Drafts** are visible to IMAP. Include archived messages if appropriate. If your plan or administrator prevents IMAP access, stop here and check with the mailbox administrator.
+2. Look up the **Incoming IMAP server** in Zoho's **Server Configuration Details**. Copy the exact hostname shown for your account. It varies by region and account type. For example, some paid accounts use `imappro.zoho.com`. Enter the hostname alone. The bot uses TLS on port 993. [Zoho IMAP settings](https://www.zoho.com/mail/help/imap-access.html)
+3. In [Zoho Accounts](https://accounts.zoho.com/), click **Security → App Passwords**. Generate one for **Bolcash Leads** and keep it private. This password can grant access to your mailbox. Enter it only at the hidden local prompt. Never share it in chat or save it in Git. [Zoho app password instructions](https://help.zoho.com/portal/en/kb/accounts/manage-your-zoho-account/articles/mfa-application-specific-passwords)
+4. In PowerShell run the command below. The optional time schedules a sync just before the 07:15 Leads review while you are signed into Windows. Omit `--daily-at 07:05` for manual sync only.
 
 ```powershell
-python -m bots gmail setup
-python -m bots gmail status
+python -m bots zoho setup --daily-at 07:05
+```
+
+5. Enter the designated business email, then the incoming IMAP hostname, then paste the Zoho app password at the hidden prompt and press Enter. Only the intended address passes the local sender check. The Windows account stores the connection details encrypted with DPAPI after the first successful sync.
+6. Check the result in PowerShell and in the review.
+
+```powershell
+python -m bots zoho status
 python -m bots qualify --offline
 ```
 
-Compare **Gmail activity** with **Sent**. Look for the six starting companies. Check dates and any delivery reports individually before scheduling follow-ups. Missing activity is inconclusive. Different subjects, aliases, deleted messages, an unexpected sender or Gmail indexing delays can prevent matching. Save the correct public business email with its source in **Record my independent check** or **Update review and follow-up**. Then finish the review and run `python -m bots gmail sync`.
+Under **Zoho Mail activity**, compare the dates for the six starting companies with your actual **Sent** folder. Check which account sent each previous introduction. Messages sent from another mailbox may be missing. Record previous outreach in **Update review and follow-up → Sales stage → Contacted** before creating new introductions. Do not resend just because a company is missing from this view.
 
-The scan looks for **Track retailer dues and collections with Bolcash**, known business domains, and matching addresses across Gmail, including Spam and Trash. A different outgoing message at a known company can also mark it contacted. A matching response in the original thread can mark it replied. Ambiguous responses, delivery failures and detected opt-outs stop draft preparation. Detection uses text and headers and can miss or misclassify replies. Check Gmail yourself. Record **Do not contact** for any opt-out and discard outstanding drafts manually.
+The bot searches the visible system folders Inbox, Sent, Drafts and, when available, Spam, Trash and Archive. It uses the previous introduction subject, business domains, known recipients and delivery notifications. It reads headers for Sent and Drafts and up to 64 KiB of matching inbound messages without marking them read. A scan over 1,000 matches stops. Custom folders, aliases, changed subjects and missing headers can cause missed matches. Check the actual mailbox before sending. Save opt-outs using **Do not contact** and discard any pending drafts for those recipients.
 
-The bot shows mail activity separately for companies you have not reviewed. It never marks a prospect qualified from email alone. Only reviewed businesses enter the sales totals. Existing demos, pilots, wins and losses retain their stage. The optional Sheets snapshot uses the same activity view and still requires explicit export approval.
-
-## 4. Optional daily sync and unsent drafts
-
-For a daily read-only sync before the Leads review, run `python -m bots gmail setup --daily-at 07:05`. To also allow draft creation, use the following command instead.
+Existing Gmail history remains on your PC. Previous contacts and reservations from Gmail are held for manual review. Existing suppressions carry over. If you scheduled the old Gmail task, disable only that task after confirming Zoho sync works.
 
 ```powershell
-python -m bots gmail setup --compose --daily-at 07:05
+Get-ScheduledTask -TaskName "Bolcash Gmail review" -ErrorAction SilentlyContinue | Disable-ScheduledTask
 ```
 
-Windows registers **Bolcash Gmail review** for local time while signed in. The task runs sync only. Keep the repository and Python environment in place. It never creates drafts or sends mail on a timer.
+## 4. Create one reviewed Zoho draft
 
-Google's [Gmail permissions](https://developers.google.com/workspace/gmail/api/auth/scopes) include broad read access. The optional compose scope also permits sending. This bot uses it only to [create drafts](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.drafts/create). Use only your own trusted OAuth project. If Google blocks authorization, check your selected account, OAuth audience, required scopes and project restrictions.
+In the sales review save a **Fit verified** or **Qualified** business in **Research** with a checked public business email and a matching website source. A phone number alone cannot receive email. Confirm permission before preparing a message. The first email includes a Play Store link, a full-demo invitation and the five-minute video. Place your video at `$HOME\Downloads\Bolcash-Distributor-Demo.mp4`, or supply `--video "C:\path\demo.mp4"` on each introduction command. Check the video and language yourself. The MP4 size limit is 16 MB.
 
-### Prepare a new introduction
-
-1. Save a **Fit verified** or **Qualified** prospect in **Research** with a checked public role or brand email and a source link. A phone number alone cannot receive email. The bot supports one saved contact per company.
-2. Place the five-minute demo at `$HOME\Downloads\Bolcash-Distributor-Demo.mp4` or supply `--video "C:\path\demo.mp4"` on both draft commands. Confirm the correct video and language yourself. The bot checks MP4 format and a 16 MB size limit.
-3. Replace the example domain with a verified business domain. Preview locally first.
+Preview locally using a verified business domain.
 
 ```powershell
-$company = "replace-with-verified-domain.in"
-python -m bots gmail draft $company
+$company = Read-Host "Verified company website domain"
+python -m bots zoho draft $company
 ```
 
-4. Check the recipient, campaign history and permission to contact this business. Only if appropriate, save one unsent Gmail draft.
+Check the preview and the recipient's history, then create the unsent draft only for an appropriate, permitted contact.
 
 ```powershell
-python -m bots gmail draft $company --create --confirm-permission
+python -m bots zoho draft $company --create --confirm-permission
 ```
 
-Open **Gmail → Drafts**. Check the recipient, company name, video, Play Store link and invitation to a full demo. You decide whether to send. After sending, run `python -m bots gmail sync` and reopen or refresh the review.
+Open **Zoho Mail → Drafts**. Check **From**, **To**, **Reply-To**, subject, video, link and signature. Make sure the sender is the designated Bolcash address. If anything is wrong, leave the message unsent. Click **Send** yourself when ready. Run `python -m bots zoho sync` after sending.
 
-### Prepare a follow-up
-
-Save **Next follow-up** on the company card. The date must be after the introduction and due by today. The following example works only if this company meets the checks.
+For a follow-up, save a **Next follow-up** date after the introduction. It must be due by today. The bot requires one matching single-recipient Zoho introduction with the subject **Track retailer dues and collections with Bolcash**, the same business mailbox and no detected reply, opt-out, conflicting activity, existing draft or delivery issue. The follow-up omits the video.
 
 ```powershell
-python -m bots gmail draft 10vdistributors.com --follow-up
+python -m bots zoho draft $company --follow-up
 ```
 
-The bot requires one matching sent introduction to the same single recipient, no other sent messages to that company, no detected reply or delivery issue, and no open draft or suppression. A follow-up omits the attachment. If the preview is correct and contact is permitted, run the following.
+After checking the preview and permission, save the follow-up draft.
 
 ```powershell
-python -m bots gmail draft 10vdistributors.com --follow-up --create --confirm-permission
+python -m bots zoho draft $company --follow-up --create --confirm-permission
 ```
 
-Every creation requires a fresh Gmail sync. A reservation prevents repeated creation, including after a timeout or manually deleting a bot draft. Check Gmail Drafts and Sent before handling an uncertain result manually. Do not delete suppression data to retry.
+A fresh sync runs before draft creation. If a save times out, check Zoho Drafts and Sent manually. A local reservation blocks repeated saves, even after deleting a bot-created draft. Keep the local history intact.
 
-## 5. Check status and protect data
+## 5. Check the daily task
 
 ```powershell
-python -m bots gmail sync
-Get-Content "$env:LOCALAPPDATA\Bolcash\Leads\gmail-status.txt"
-Get-ScheduledTaskInfo -TaskName "Bolcash Gmail review"
+python -m bots zoho sync
+Get-Content "$env:LOCALAPPDATA\Bolcash\Leads\zoho-status.txt"
+Get-ScheduledTaskInfo -TaskName "Bolcash Zoho review"
 ```
 
-The last command applies only if you scheduled sync. On a sign-in or token error, rerun setup with your chosen permissions. On a conflicting update, wait for it to finish. A scan over 1,000 unique matching messages stops without replacing the previous results.
+The last command applies only to scheduled sync. Keep the repository and Python environment in place. The schedule only syncs activity. It cannot create or send messages.
 
-The local folder `%LOCALAPPDATA%\Bolcash\Leads` contains reviews, selected contacts, activity dates, company domains, hashed mailbox identifiers and draft reservations. Protect these business records. Gmail tokens are encrypted using Windows DPAPI. The Desktop OAuth JSON and business records are ordinary local files. Gmail message bodies are processed in memory and are not archived. No private data belongs in Git.
-
-To remove the daily Gmail task run `Unregister-ScheduledTask -TaskName "Bolcash Gmail review"`. To disconnect, remove Gmail access in [Google Account connections](https://myaccount.google.com/connections) and delete only the local gmail.dpapi token. Check whether Google groups other Bolcash authorizations under the same project before revoking access. Preserve the activity and review records so previous opt-outs remain visible.
+Protect the local business records in `%LOCALAPPDATA%\Bolcash\Leads`. The activity file stores domain names, dates, hashed mailbox identifiers and draft reservations. Message bodies are processed in memory. The optional Sheets export still requires explicit approval for each company. To disconnect, remove the **Bolcash Zoho review** task, revoke the dedicated app password in Zoho and delete only the local `zoho.dpapi` credential file. Retain contact and suppression records.
