@@ -5,6 +5,7 @@ The browser page is served only on loopback. No search result archive, CRM updat
 or message sending. Only operator decisions, approved contacts and pipeline changes are saved locally.
 """
 import argparse
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
 from http.client import HTTPConnection
@@ -29,6 +30,7 @@ from urllib.parse import parse_qs, urlsplit, urljoin, unquote
 import webbrowser
 
 # Known standalone releases. Never overwrite an independently edited task.
+ACQUISITION_V2 = "160d52d4e865bb53351382d668c37010816d22af0721aae86625fbdd21e0068a"
 PREVIOUS_REVIEW = "6324504ff295f624a7fbe7e28df867f931ff8fb2ecf698f9533758335ec595e4"
 ACQUISITION_V1 = "b92566a1653463cf027c51c04e8d6919be30f7d470d6d679a9fcfd79da3b3ba3"
 REPO_V1 = "0851fa18063100289d3548d0189b73aeb125c4c41eaecc6eeecf00f6f1a9e904"
@@ -48,6 +50,26 @@ THEMES = [
     ('Grocery runs', 'Secunderabad grocery wholesale "we deliver" kirana shops'),
     ('Retail supply', 'Hyderabad FMCG "our distribution" retail network about us'),
 ]
+# Split the existing quota across cities instead of multiplying it by area.
+TELANGANA = ("Warangal", "Karimnagar", "Nizamabad", "Khammam", "Nalgonda", "Hanamkonda")
+ANDHRA = ("Vijayawada", "Visakhapatnam", "Guntur", "Tirupati", "Kurnool", "Rajahmundry", "Nellore", "Kakinada")
+MARKETS = {"hyderabad": ("Hyderabad",), "telangana": ("Hyderabad", *TELANGANA),
+           "andhra": ANDHRA, "both": ("Hyderabad", *TELANGANA, *ANDHRA)}
+
+
+def topics_for(region, budget, day):
+    cities = MARKETS[region]
+    topics = []
+    for offset in range(budget):
+        cycle, i = divmod(day.toordinal() * budget + offset, len(cities))
+        title, query = THEMES[(cycle+i) % len(THEMES)]
+        city = cities[i]
+        if city != "Hyderabad":
+            query = re.sub("Hyderabad|Secunderabad", city, query)
+        topics.append((city+" / "+title, query))
+    return topics
+
+
 # Keep exclusions separate from domain validation so earlier reviews still load.
 EXCLUDE = """spirestock.com okcredit.in beatroute.io saleson.co.in vyaparapp.in
 khatabook.com margcompusoft.com fieldassist.com bizom.com tradeindia.in
@@ -193,16 +215,29 @@ def unsuitable(title, description="", path=""):
             or re.search(r"\b(?:business|company) available for sale\b", text, re.I))
 
 
-def site_evidence(page, host, heading):
+AREA = {city: re.compile(r"\b"+city+r"\b", re.I) for city in TELANGANA+ANDHRA}
+AREA["Hyderabad"] = PATTERNS[0]
+
+
+def local_hits(text, cities):
+    return [c for c in cities if AREA[c].search(text)]
+
+
+def site_evidence(page, host, heading, cities=MARKETS["hyderabad"]):
     """All signals must belong to one page bearing this business's identity."""
     text = " ".join(page.parts).replace("-", " ")
     hits = [bool(pattern.search(text)) for pattern in PATTERNS]
-    tags = [rule[0] for rule, hit in zip(RULES, hits) if hit]
+    places = local_hits(text, cities)
+    hits[0] = bool(places)
+    tags = [city+" area" for city in places]+[rule[0] for rule, hit in zip(RULES[1:], hits[1:]) if hit]
     brand = re.sub("[^a-z0-9]", "", host.split(".")[0])
     identity = re.sub("[^a-z0-9]", "", (heading+" "+text[:120]).lower())
     # Keep short, ambiguous brands for a human check.
     branded = len(brand) >= 4 and brand in identity
-    local = hits[0] and (not MULTICITY.search(text) or LOCAL.search(text))
+    local = hits[0] and (not MULTICITY.search(text) or any(
+        LOCAL.search(text) if city == "Hyderabad" else re.search(
+            r"\b(?:based in |serving |warehouse in |office in )"+city+r"\b|\b"+city+r" (?:warehouse|office|based)\b",text,re.I)
+        for city in places))
     match = bool(branded and local and all(hits[1:4]) and any(hits[4:]) and OFFER.search(text))
     return match, tags
 
@@ -212,7 +247,7 @@ def strip_contacts(text):
     return PHONE.sub("[phone omitted]", EMAIL.sub("[email omitted]", text))
 
 
-def rank(rows):
+def rank(rows, cities=MARKETS["hyderabad"]):
     """Score one page at a time. An identical URL or extra pages never earn bonus points."""
     by_host = {}
     for row in rows:
@@ -240,9 +275,11 @@ def rank(rows):
         if re.search(r"\b(?:no longer|do not|does not|not a)\s+(?:serve|deliver|supply|distribute|distributor|wholesaler)\b",text,re.I):
             continue
         hits = [bool(p.search(text)) for p in PATTERNS]
+        places = local_hits(text, cities)
+        hits[0] = bool(places)
         if not all(hits[:3]):
             continue
-        tags = [rule[0] for rule,hit in zip(RULES,hits) if hit]
+        tags = [c+" area" for c in places]+[rule[0] for rule,hit in zip(RULES[1:],hits[1:]) if hit]
         score = sum(rule[1] for rule,hit in zip(RULES,hits) if hit)
         # A high-priority candidate needs a retail channel AND an operating signal.
         priority = hits[3] and any(hits[4:])
@@ -254,7 +291,7 @@ def rank(rows):
             missing.append("Confirm they supply retailers directly.")
         if not any(hits[4:]):
             missing.append("Check for routes, collections or field sales.")
-        item = dict(host=host, url=url, title=strip_contacts(title) or host, description=strip_contacts(desc), tags=tags, score=score,
+        item = dict(host=host, cities=places, url=url, title=strip_contacts(title) or host, description=strip_contacts(desc), tags=tags, score=score,
                     priority=priority, question=q, gap=" ".join(missing) or "Confirm the company owns this site and ask what still takes manual work.")
         if host not in by_host or (priority,score) > (by_host[host]["priority"],by_host[host]["score"]):
             by_host[host]=item
@@ -276,7 +313,7 @@ def search(key, theme, client):
     rows=web.get("results",[]) if isinstance(web,dict) else None
     if not isinstance(rows,list):
         raise Problem("Unexpected Brave results.")
-    return rank(rows),len(rows)
+    return rank(rows, local_hits(theme, MARKETS["both"]) or MARKETS["hyderabad"]),len(rows)
 
 
 def discover(key, themes, client, pause=time.sleep):
@@ -419,7 +456,7 @@ def business_channels(page, host):
     for local, domain in EMAIL.findall(text.lower()):
         if ((domain == host and local in ROLES)
                 or (domain in {host, "gmail.com","outlook.com","yahoo.com"}
-                    and len(brand) >= 5 and local.replace(".","") == brand)):
+                    and len(brand) >= 5 and re.fullmatch(re.escape(brand)+r"[0-9]{0,4}", local.replace(".","")))):
             yield local+"@"+domain
     for match in PHONE.finditer(text):
         digits = re.sub(r"\D","",match.group(1))
@@ -429,7 +466,7 @@ def business_channels(page, host):
             yield "+91"+digits
 
 
-def inspect_site(link, fetch=fetch_page):
+def inspect_site(link, fetch=fetch_page, cities=MARKETS["hyderabad"]):
     host = website(link)
     result = dict(contacts={}, pages=[], tags=[], state="Manual check needed")
     if not host or any(host == d or host.endswith("."+d) for d in EXCLUDE):
@@ -498,7 +535,7 @@ def inspect_site(link, fetch=fetch_page):
                 return dict(contacts={}, pages=[], tags=[], state="Excluded")
             if not text:
                 continue
-            match, tags = site_evidence(page, host, heading)
+            match, tags = site_evidence(page, host, heading, cities)
             if match:
                 result.update(state="Company site match", tags=tags, proof=url)
             elif "proof" not in result:
@@ -513,7 +550,7 @@ def inspect_site(link, fetch=fetch_page):
                 nxt = urljoin(url, href)
                 path = urlsplit(nxt).path
                 if (website(nxt) == host and re.fullmatch(
-                        r"/(?:contact|reach|about)(?:[-_]?us)?(?:\.html?|\.php)?/?", path, re.I)):
+                        r"/(?:pages/)?(?:feedback-and-contact|contact|reach|about)(?:[-_]?us)?(?:\.html?|\.php)?/?", path, re.I)):
                     nxt = "https://"+urlsplit(nxt).netloc+path
                     if nxt not in pending and nxt not in result["pages"]:
                         pending.insert(0 if "contact" in path.lower() else len(pending), nxt)
@@ -529,11 +566,23 @@ def order(row):
     return (not row["priority"], -row["score"], row["host"])
 
 
-def research_queue(rows, book, inspect=inspect_site):
+def related(a, b):
+    return a == b or a.endswith("."+b) or b.endswith("."+a)
+
+
+def inspect_row(row):
+    return inspect_site(row["url"], cities=row["cities"]) if row.get("cities") != ["Hyderabad"] and row.get("cities") else inspect_site(row["url"])
+
+
+def research_queue(rows, book, inspect=None):
     seen = set(book) | {website(p[1]) for p in PICKS}
-    fresh = sorted((row for row in rows if row["host"] not in seen), key=order)
+    fresh = []
+    for row in sorted(rows, key=order):
+        if not any(related(row["host"], domain) for domain in seen):
+            fresh.append(row)
+            seen.add(row["host"])
     with ThreadPoolExecutor(max_workers=5) as pool:
-        for row, evidence in zip(fresh[:5], pool.map(inspect, [r["url"] for r in fresh[:5]])):
+        for row, evidence in zip(fresh[:5], pool.map((lambda row: inspect(row["url"])) if inspect else inspect_row, fresh[:5])):
             row["evidence"] = evidence
     return [r for r in fresh if r.get("evidence",{}).get("state") != "Excluded"]
 
@@ -546,6 +595,23 @@ def write(path,data):
         os.replace(name,path)
     finally:
         name.unlink(missing_ok=True)
+
+
+@contextmanager
+def pipeline_lock(folder):
+    # OS locks release on process exit, including an interrupted scheduled run.
+    with (folder/"pipeline.lock").open("a+b") as handle:
+        handle.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise Problem("A mailbox or review update is running. Try again shortly.") from None
+        yield
 
 
 def signature(data):
@@ -561,7 +627,7 @@ def change_runner(folder, restore=False):
     new = Path(__file__).read_bytes()
     old = target.read_bytes()
     same = signature(old) == signature(new)
-    previous = signature(old) in (PREVIOUS_REVIEW, REPO_V1, ACQUISITION_V1)
+    previous = signature(old) in (PREVIOUS_REVIEW, REPO_V1, ACQUISITION_V1, ACQUISITION_V2)
     if restore:
         if not (same or previous) or not backup.is_file() or signature(backup.read_bytes()) != ORIGINAL:
             raise Problem("Runner or backup differs from the expected version. Nothing changed.")
@@ -665,6 +731,10 @@ def valid_record(item, domain):
 
 def advance(form, old, result):
     if result["status"] in STATUS[2:]:
+        if result["status"]=="Do not contact" and EMAIL.fullmatch(old.get("contact","")):
+            result["blocked_email"] = fingerprint(old["contact"])
+        elif old.get("blocked_email"):
+            result["blocked_email"] = old["blocked_email"]
         return result  # Also discard contacts, reminders and export approval.
     stage = form.get("stage",old.get("stage","Research"))
     group = form.get("segment",old.get("segment","Unassigned"))
@@ -802,7 +872,7 @@ def form_for(host, action, evidence, saved=None, group="Unassigned"):
     <option value="block">Do not contact (permanent)</option></select></label>
     <label>Customer group<select name="segment">{choices(SEGMENTS,old.get("segment",group))}</select></label></div>
     <p class="hint">Confirm the checks are current. A rejection clears contacts, reminders and tracking for this company.</p>
-    <label><input type="checkbox" name="identity" value="yes"{check}> I verified this company operates in the Hyderabad area.</label>
+    <label><input type="checkbox" name="identity" value="yes"{check}> I verified this company operates in the target area in Telangana or Andhra Pradesh.</label>
     <label><input type="checkbox" name="trade" value="yes"{check}> It supplies consumer goods to retailers or kiranas.</label>
     <label><input type="checkbox" name="operations" value="yes"{check}> I confirmed a recurring delivery, stock or collection workflow.</label>
     <label>Problem confirmed by the business<select name="need"><option value="">No problem confirmed yet</option>{choices(NEEDS,old.get('need'))}</select></label>
@@ -836,6 +906,144 @@ def drafts(name, need):
     <p lang="te">నమస్కారం {brand} టీమ్, నేను బోల్‌క్యాష్ నుంచి శరత్‌ని. ఒక షాపు ఉదాహరణతో {telugu} బోల్‌క్యాష్‌లో ఎలా చూసుకోవచ్చో ఐదు నిమిషాల్లో చూపించనా?</p></details>"""
 
 
+def fingerprint(address):
+    local, domain = address.lower().split("@")
+    if domain in {"gmail.com", "googlemail.com"}:
+        domain = "gmail.com"
+        local = local.split("+")[0].replace(".", "")
+    return sha256((local+"@"+domain).encode()).hexdigest()
+
+
+def eligible(domain, book, state, follow=False):
+    lead = active(book).get(domain)
+    if any(related(domain,h) for h in EXCLUDE) or not lead or lead.get("stage","Research") not in {"Research","Contacted"}:
+        raise Problem("Select a verified, open prospect in Research or Contacted.")
+    email = lead.get("contact","").lower()
+    if not EMAIL.fullmatch(email) or website(lead.get("source_url","")) != domain:
+        raise Problem("Save a checked business email and its source in the review first.")
+    page = CompanyHTML()
+    page.parts = [email]
+    if email not in business_channels(page,domain):
+        raise Problem("A supported company mailbox is required.")
+    key = fingerprint(email)
+    if key in state.get("blocked",[]):
+        raise Problem("Suppressed mailbox.")
+    for h, row in book.items():
+        if h == domain:
+            continue
+        other = row.get("contact","")
+        if row.get("blocked_email")==key or related(h,domain) or (EMAIL.fullmatch(other) and fingerprint(other)==key):
+            raise Problem("Duplicate or suppressed company or email. Review manually.")
+    records = state.get("records",{})
+    for h, row in records.items():
+        if h!=domain and (related(h,domain) or row.get("recipient")==key):
+            raise Problem("Related email activity found. Review manually.")
+    record = records.get(domain,{})
+    if any(record.get(k) for k in ("stop","bounce","reply","hold","draft")):
+        raise Problem("Existing draft, response, delivery issue or opt-out. Review Gmail.")
+    history = [stage for day,stage in lead.get("history",[])]
+    if follow:
+        if (record.get("count")!=1 or not record.get("campaign") or not record.get("confirmed") or record.get("recipient")!=key
+                or record.get("follow_reserved") or any(s not in STAGES[:2] for s in history)
+                or not lead.get("follow") or not record["last"] < lead["follow"] <= date.today().isoformat()):
+            raise Problem("Follow-up needs one matching sent introduction, a due date and no later activity.")
+    elif (record.get("sent") or record.get("intro_reserved") or
+          lead.get("stage","Research")!="Research" or any(s!="Research" for s in history)):
+        raise Problem("Already contacted or reserved. No repeat introduction.")
+    return lead
+
+
+def email_text(lead, follow):
+    # This module also runs as a standalone copy in Windows Task Scheduler.
+    PLAY = "https://play.google.com/store/apps/details?id=com.syntaro.aismartcashbook"
+    topic = lead.get("need") or {
+        "Retailer collections":"retailer balances and cash or UPI payments",
+        "Route delivery":"short deliveries and damaged stock",
+        "Field sales":"sales visits and end-of-day collections",
+    }.get(lead.get("segment"), "orders, stock and retailer dues")
+    if follow:
+        body = (f"Did you get a chance to watch the five-minute Bolcash video? "
+                f"I can show how to track {topic.lower().replace('upi','UPI')} on one route.")
+    else:
+        body = (f"I’m Sharat from Bolcash. We built a mobile app for distributors to manage "
+                f"{topic.lower().replace('upi','UPI')}.\n\n"
+                "A shop orders 10 boxes at ₹100 each, returns two damaged boxes and pays ₹500. "
+                "How does your team track the remaining ₹300?\n\n"
+                "I’ve attached a five-minute video in Telugu with English instructions showing "
+                "how Bolcash records the return, payment and balance.")
+    return (f"Hello {plain(lead['name'])} team,\n\n{body}\n\n"
+                    f"Download Bolcash on Google Play\n{PLAY}\n\n"
+                    "If you’d like a full app demo, please reply with a convenient time. "
+                    "If you’d prefer no further emails, just let me know.\n\n"
+                    "Best regards,\nSharat\nBolcash\nhttps://www.bolcash.com")
+
+
+def mail_state(folder):
+    path = folder/"gmail-activity.json"
+    if not path.exists():
+        return {}
+    state = json.loads(path.read_text("utf-8"))
+    if (not isinstance(state,dict) or not state.get("account") or
+            not isinstance(state.get("records"),dict) or not isinstance(state.get("blocked"),list)
+            or any(normalized_domain(h)!=h or not h or not isinstance(row,dict)
+                   for h,row in state["records"].items())):
+        raise Problem("Invalid Gmail activity. Check the local file before continuing.")
+    return state
+
+
+def mail_label(row):
+    labels = {"sent":"First sent","last":"Last sent","reply":"Replied","bounce":"Delivery issue",
+              "hold":"Check inbox","stop":"Do not contact","draft":"Draft in Gmail"}
+    parts = [label+" "+str(row[k]) for k,label in labels.items()
+             if row.get(k) and not (k=="last" and row["last"]==row.get("sent"))]
+    if (not row.get("draft") and ((row.get("intro_reserved") and not row.get("sent"))
+                                  or (row.get("follow_reserved") and row.get("count",0)<2))):
+        parts.append("Draft reserved. Check Gmail before proceeding.")
+    return " / ".join(parts)
+
+
+def mail_hold(row):
+    return any(row.get(k) for k in ("stop","bounce","hold"))
+
+
+def mail_view(book, state):
+    # Overlay activity without silently changing qualification, history or Sheets approvals.
+    result = {}
+    for domain, original in book.items():
+        item = result[domain] = dict(original)
+        row = state.get("records",{}).get(domain,{})
+        if not row or item["status"] not in STATUS[:2]:
+            continue
+        if row.get("stop"):
+            item.update(status="Do not contact",follow="",approved=False)
+            continue
+        if item.get("stage","Research") in STAGES[:2]:
+            if row.get("reply"):
+                item.update(stage="Replied",follow="")
+            elif row.get("sent"):
+                item["stage"] = "Contacted"
+        if mail_hold(row) or row.get("draft") or row.get("follow_reserved"):
+            item["follow"] = ""
+    return result
+
+
+def mail_panel(state):
+    if not state:
+        return ""
+    names = {website(p[1]):p[0] for p in PICKS}
+    rows = state["records"]
+    out = ['<h2 id="gmail">Gmail activity</h2><p class="hint">Last successful sync '+
+           esc(state["updated"])+'. Sent dates use this PC’s time zone. Check held conversations in Gmail.</p>']
+    for domain, row in sorted(rows.items()):
+        label = mail_label(row)
+        if label:
+            out.append('<p class="note'+(' amber' if mail_hold(row) else '')+'"><b>'+
+                       esc(names.get(domain,domain))+'</b> &nbsp; '+esc(label)+'</p>')
+    if not rows:
+        out.append("<p>No matching Gmail activity.</p>")
+    return "".join(out)
+
+
 def dashboard(book, stats):
     current = active(book)
     today = date.today().isoformat()
@@ -862,13 +1070,17 @@ def dashboard(book, stats):
     return "".join(out)
 
 
-def render(rows,count,theme,book,action,err="",offline=False,evidence=None):
+def render(rows,count,theme,book,action,err="",offline=False,evidence=None,mail=None):
+    mail = mail or {}
+    book = mail_view(book,mail)
+    events = mail.get("records",{})
     if evidence is None:
         evidence = {r["host"]: r["evidence"] for r in rows if "evidence" in r}
     known = {website(p[1]) for p in PICKS}
-    picks = [p for p in PICKS if website(p[1]) not in book]
+    picks = [p for p in PICKS if website(p[1]) not in book and not mail_hold(events.get(website(p[1]),{}))]
     stats = outcomes(book)
     new = [r for r in rows if r["host"] not in book and r["host"] not in known
+           and not any(related(r["host"],h) for h in events)
            and evidence.get(r["host"],{}).get("state") != "Excluded"]
     new.sort(key=lambda r: priority(r,evidence.get(r["host"],{}),stats))
     matches = [r for r in new if evidence.get(r["host"],{}).get("proof")]
@@ -876,17 +1088,18 @@ def render(rows,count,theme,book,action,err="",offline=False,evidence=None):
     ready = sum(v["status"]=="Qualified" for v in book.values())
     mode = "Offline" if offline else f"{count} search results checked"
     out = [f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>Bolcash | Hyderabad sales</title><style>{STYLE}</style><body>
+    <title>Bolcash | Distributor sales</title><style>{STYLE}</style><body>
     <header><div><strong>BOLCASH &nbsp; / &nbsp; CUSTOMER ACQUISITION</strong>
-    <h1>Hyderabad sales review</h1>{esc(theme)} &nbsp; · &nbsp; {date.today().isoformat()} &nbsp; · &nbsp; {mode}</div></header>
+    <h1>Distributor sales review</h1>{esc(theme)} &nbsp; · &nbsp; {date.today().isoformat()} &nbsp; · &nbsp; {mode}</div></header>
     <main><nav><a href="#due">Follow-ups</a><a href="#live">Site matches · {len(matches)}</a><a href="#manual">Manual checks · {len(pending)}</a>
     <a href="#start">Starting list · {len(picks)}</a><a href="#saved">Reviewed · {len(book)}</a>
     <a href="#qualified">Qualified · {ready}</a><a href="#finish">Finish</a></nav>"""]
     if err:
         out.append('<p class="note amber">'+esc(err)+'</p>')
     out.append(dashboard(book,stats))
+    out.append(mail_panel(mail))
     out.append("""<h2 id="live">Distributor sites to verify</h2>
-    <details><summary>How priority works</summary>Search matches need Hyderabad, distribution and consumer goods.
+    <details><summary>How priority works</summary>Search matches need a selected city, distribution and consumer goods.
     We check up to five new sites. A matching page needs a business name consistent with the domain, local supply, retail customers and recurring operations. Scores reflect search text only.
     Confirm each business and its needs yourself. No messages are sent.</details>""")
     if not matches:
@@ -913,7 +1126,11 @@ def render(rows,count,theme,book,action,err="",offline=False,evidence=None):
     for name,link,summary,question,demo in picks:
         host = website(link)
         ev = evidence.get(host,{})
+        event = events.get(host,{})
+        if mail_hold(event):
+            continue
         out.append(f"""<article id="site-{esc(host)}"><h3>{esc(name)}</h3>
+        <b>{esc(mail_label(event))}</b>
         {anchor(link,host)}<p>{esc(summary)}</p>{site_panel(host,ev,action,offline)}
         <div class="question"><b>Ask</b> &nbsp; {esc(question)}</div><p>{esc(demo)}</p>
         {form_for(host,action,ev,group=segment(ev.get("tags",[])))}</article>""")
@@ -930,19 +1147,35 @@ def render(rows,count,theme,book,action,err="",offline=False,evidence=None):
                 out.append(f'<p>Next follow-up · {esc(r["follow"])}</p>')
             if r.get("contact"):
                 out.append(f'<p>{esc(r["contact"])} · {anchor(r["source_url"],"Source")} · checked {esc(r["contact_date"])}</p>')
-            if stage not in CLOSED:
+            event = events.get(host,{})
+            if event:
+                out.append("<p>"+esc(mail_label(event))+"</p>")
+            if stage not in CLOSED and not mail_hold(event):
                 out.append(site_panel(host,ev,action,offline))
-                out.append(drafts(r["name"], r["need"]))
+                follow = bool(event.get("sent"))
+                try:
+                    eligible(host,book,mail,follow)
+                except Problem:
+                    pass
+                else:
+                    kind = "Follow-up" if follow else "Introduction"
+                    option = " --follow-up" if follow else ""
+                    out.append(f'<details><summary>{kind} email preview</summary>'
+                               f'<p style="white-space:pre-wrap">{esc(email_text(r,follow))}</p>'
+                               f'<small>Local preview only. Check eligibility in PowerShell.</small>'
+                               f'<p><code>python -m bots gmail draft {esc(host)}{option}</code></p></details>')
+                if stage=="Research" and not event:
+                    out.append(drafts(r["name"], r["need"]))
             if r.get("history"):
                 out.append('<details><summary>Stage history</summary>'+ "".join(
                     f'<p>{esc(day)} · {esc(step)}</p>' for day,step in r["history"])+'</details>')
         else:
             out.append(f'<p>{esc(host)}</p>')
-        if r["status"] != "Do not contact":
+        if r["status"] != "Do not contact" and not events.get(host,{}).get("stop"):
             out.append(form_for(host,action,ev,r))
         out.append("</article>")
     out.append(f"""<footer id="finish"><form method="post" action="{action}close"><button>Finish review</button></form>
-    <p class="hint">Only your saved decisions and selected contacts remain on this computer. This session expires after four hours.</p></footer></main></body></html>""")
+    <p class="hint">Reviews and any connected Gmail activity stay on this computer. This session expires after four hours.</p></footer></main></body></html>""")
     return "".join(out)
 
 
@@ -981,6 +1214,7 @@ def server_for(folder,rows,count,theme,err="",offline=False):
     book=read_book(path)
     evidence = {r["host"]: r["evidence"] for r in rows if "evidence" in r}
     allowed=set(book)|{r["host"] for r in rows}|{website(p[1]) for p in PICKS}
+    candidates = {row["host"]:row for row in rows}
     sites = {domain: "https://"+domain+"/" for domain in book}
     sites.update({r["host"]:r["url"] for r in rows})
     sites.update({website(p[1]):p[1] for p in PICKS})
@@ -1008,7 +1242,7 @@ def server_for(folder,rows,count,theme,err="",offline=False):
             if not self.valid() or self.path!=route:
                 return self.answer(404)
             with lock:
-                page=render(rows,count,theme,book,route,err,offline,evidence)
+                page=render(rows,count,theme,book,route,err,offline,evidence,mail_state(folder))
             self.answer(200,page)
         def do_POST(self):
             if not self.valid() or self.path not in (route,route+"close") or self.headers.get("Origin") != origin:
@@ -1022,15 +1256,19 @@ def server_for(folder,rows,count,theme,err="",offline=False):
                 if not 0<n<=4096 or self.headers.get_content_type()!="application/x-www-form-urlencoded":
                     return self.answer(400)
                 form={k:v[0] for k,v in parse_qs(self.rfile.read(n).decode(),max_num_fields=24).items()}
-                with lock:
+                with lock, pipeline_lock(folder):
                     if read_book(path)!=book:
                         raise Problem("Another review window changed the file. Reopen this review before saving.")
                     source = form.get("source", "")
+                    mail = mail_state(folder)
+                    event = mail.get("records",{}).get(source,{})
+                    if event.get("stop") and form.get("decision")!="block":
+                        raise Problem("Gmail opt-out. Do not contact this company.")
                     if form.get("operation") == "research":
                         if offline or source not in allowed or book.get(source, {}).get("status") in STATUS[2:]:
                             raise Problem("Site checks require an active prospect in live mode.")
                         if source not in evidence:
-                            evidence[source] = inspect_site(sites[source])
+                            evidence[source] = inspect_row(candidates[source]) if source in candidates else inspect_site(sites[source], cities=MARKETS["both"])
                         if evidence[source].get("state") == "Excluded":
                             return self.answer(303, location=route+"#manual")
                         return self.answer(303, location=route+"#site-"+source)
@@ -1039,6 +1277,19 @@ def server_for(folder,rows,count,theme,err="",offline=False):
                             evidence.get(domain,{}).get("state") == "Excluded"):
                         raise Problem("Excluded page. Verify the distributor on its own website.")
                     save_channel(domain, decision, form, evidence.get(domain,{}))
+                    stage = decision.get("stage")
+                    if stage in STAGES[:3] and event.get("sent") and decision["status"] in STATUS[:2]:
+                        if stage=="Replied" and not event.get("reply"):
+                            event = dict(event,reply=decision["checked"])
+                        target = "Replied" if event.get("reply") else "Contacted"
+                        decision["stage"] = target
+                        if target != book.get(domain,{}).get("stage"):
+                            history = list(book.get(domain,{}).get("history",[]))
+                            if not any(h[1]=="Contacted" for h in history):
+                                history.append([event["sent"],"Contacted"])
+                            if target=="Replied":
+                                history.append([event["reply"],target])
+                            decision["history"] = history
                     updated=dict(book)
                     updated[domain]=decision
                     write(path,json.dumps(updated,indent=2,ensure_ascii=False).encode("utf-8"))
@@ -1061,6 +1312,7 @@ def console(msg):
 
 
 def add_options(parser):
+    parser.add_argument("--region", choices=tuple(MARKETS), help="Rotate cities within your search budget. Save with --install.")
     parser.add_argument("--queries", type=int, choices=range(1, len(THEMES)+1),
                         help="Brave searches per run (default 1). Save for the existing task with --install.")
     mode=parser.add_mutually_exclusive_group()
@@ -1096,14 +1348,18 @@ def main(args=None):
             limit = int(budget.read_text("ascii")) if budget.exists() and not args.offline else 1
         if not 1 <= limit <= len(THEMES):
             raise Problem("Invalid search budget. Use --queries 1.")
-        topics = [THEMES[(date.today().toordinal()+i) % len(THEMES)] for i in range(limit)]
-        theme = topics[0][0] if limit == 1 else f"Up to {limit} searches"
+        region_file = folder/"search-region.txt"
+        region = args.region or (region_file.read_text("ascii").strip() if region_file.exists() else "hyderabad")
+        if region not in MARKETS:
+            raise Problem("Invalid region. Choose --region hyderabad, telangana, andhra or both.")
+        topics = topics_for(region, limit, date.today())
+        theme = topics[0][0] if limit == 1 else f"Up to {limit} searches • "+", ".join(dict.fromkeys(t[0].split(" / ")[0] for t in topics))
         book = read_book(folder/"reviews.json")
         rows,count,err=[],0,""
         if not args.offline:
             try:
                 rows,count,err=live(folder,[t[1] for t in topics])
-                rows = research_queue(rows, book)
+                rows = research_queue(rows, {**book, **mail_state(folder).get("records",{})})
             except Problem as error:
                 err=str(error)
             except ImportError:
@@ -1118,6 +1374,8 @@ def main(args=None):
             if args.install and not err:
                 try:
                     console(change_runner(folder))
+                    if args.region:
+                        write(region_file, region.encode("ascii"))
                     if args.queries is not None:
                         write(budget, str(limit).encode("ascii"))
                     console(f"Scheduled search budget per run: {limit}")
@@ -1126,7 +1384,7 @@ def main(args=None):
             if err:
                 status("FIX - "+err+(" Upgrade skipped." if args.install else ""))
             else:
-                status("OK - "+("Offline review" if args.offline else "Hyderabad qualification search")+" opened. Click Finish review to exit.")
+                status("OK - "+("Offline review" if args.offline else "Distributor qualification search")+" opened. Click Finish review to exit.")
             until=time.monotonic()+4*3600
             while not finished.is_set() and time.monotonic()<until:
                 server.handle_request()

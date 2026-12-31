@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import re
 
-from .qualified import Problem, active, read_book
+from .qualified import Problem, active, read_book, mail_state, mail_view
 
 HEADERS = ["business", "domain", "segment", "status", "need", "stage", "follow_up", "reviewed"]
 TAB = "BolcashPipeline"
@@ -56,7 +56,7 @@ def main():
         path = root/"Leads"/"reviews.json"
         if not path.is_file():
             raise Problem("No review file found. Save a local review first.")
-        rows = snapshot(read_book(path))
+        rows = snapshot(mail_view(read_book(path), mail_state(path.parent)))
         if not args.sync:
             print(f"Preview only. {len(rows)-1} approved companies. No network access.")
             return 0
