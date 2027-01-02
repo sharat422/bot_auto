@@ -30,6 +30,7 @@ from urllib.parse import parse_qs, urlsplit, urljoin, unquote
 import webbrowser
 
 # Known standalone releases. Never overwrite an independently edited task.
+ACQUISITION_V5 = "38bff78dbc5080146539b6f463860a8d9a188cf099f67de101115bd9afc900ae"
 ACQUISITION_V4 = "d767ea9254b14a476f4a14e56141060749bda219880508fb0f16c1086453e81b"
 ACQUISITION_V3 = "997ab3d3e30950c4df5de751ef4ca4aeaf2d538c7bda541d5b469622bda140e5"
 ACQUISITION_V2 = "160d52d4e865bb53351382d668c37010816d22af0721aae86625fbdd21e0068a"
@@ -468,7 +469,188 @@ def business_channels(page, host):
             yield "+91"+digits
 
 
-def inspect_site(link, fetch=fetch_page, cities=MARKETS["hyderabad"]):
+# The scheduled review is a standalone copy. Keep verification local to this file.
+# These are entry points only. Never treat an old address as current evidence.
+CONTACT_PAGES = {
+    "pushkalmarketing.com": "https://www.pushkalmarketing.com/feedback-and-contact-us",
+    "rozbasket.com": "https://rozbasket.com/contact",
+    "nandanaayaspices.com": "https://nandanaayaspices.com/terms-and-conditions",
+}
+
+
+def company_name(page, host):
+    """Prefer a short branded title over a search result or inferred legal name."""
+    brand = re.sub("[^a-z0-9]","",host.split(".")[0])
+    for title in page.title:
+        for part in re.split(r"\s*[|–—:]\s*|\s+-\s+",plain(title)):
+            if (len(brand)>=4 and len(part)<=100 and
+                    re.sub("[^a-z0-9]","",part.lower())==brand):
+                return part
+    return ""
+
+
+def prior_recipient(mail, host):
+    row = mail.get("records",{}).get(host,{})
+    if (mail.get("provider")=="zoho" and row.get("campaign") and row.get("confirmed")
+            and row.get("count")==1 and row.get("sent") and not mail_hold(row)
+            and not any(row.get(k) for k in ("draft","reply","follow_reserved","reservations"))
+            and row.get("recipient") not in mail.get("blocked",[])):
+        return row.get("recipient")
+
+
+def match_published(page, host, key):
+    # Only the original recipient can unlock a named company mailbox. Never
+    # collect a directory of staff, or send a Zoho address to an external site.
+    allowed = set(business_channels(page,host))
+    for local,domain in EMAIL.findall(" ".join(page.parts+page.labels).lower()):
+        address = local+"@"+domain
+        if (domain==host or address in allowed) and fingerprint(address)==key:
+            yield address
+
+
+def verification_sites(book, mail):
+    links = {website(p[1]):p[1] for p in PICKS}
+    for host in sorted(set(active(book)) | previous_prospects(mail)):
+        links.setdefault(host,"https://"+host+"/")
+    sites = {}
+    records = mail.get("records",{})
+    suppressed = {h for h,r in book.items() if r["status"] in STATUS[2:]}
+    suppressed.update(h for h,r in records.items() if mail_hold(r))
+    for host,url in links.items():
+        lead = book.get(host,{})
+        row = records.get(host,{})
+        if (not host or website(url)!=host or any(related(host,h) for h in suppressed)
+                or any(related(host,h) for h in EXCLUDE)
+                or lead.get("stage","Research") not in STAGES[:2]
+                or EMAIL.fullmatch(lead.get("contact",""))
+                or any(row.get(k) for k in ("draft","reply","follow_reserved","reservations"))
+                or row.get("count",0)>1):
+            continue
+        sites[host]=url
+    return sites
+
+
+def verify_customers(book, mail, inspect=None):
+    """Check six prospects in parallel, giving existing Zoho introductions priority."""
+    sites = verification_sites(book,mail)
+    hosts = sorted(sites,key=lambda h:(not prior_recipient(mail,h), h not in book, h))
+    if len(hosts)>6:
+        # Rotate across large backlogs, even if the first sites never respond.
+        start = (date.today().toordinal()*6) % len(hosts)
+        hosts = hosts[start:]+hosts[:start]
+    def check(host):
+        try:
+            return (inspect or inspect_site)(sites[host],cities=MARKETS["both"],
+                                            recipient=prior_recipient(mail,host))
+        except (OSError,ValueError,Problem):
+            return dict(contacts={},pages=[],tags=[],state="Manual check needed")
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        return dict(zip(hosts[:6],pool.map(check,hosts[:6])))
+
+
+def proposed_contact(host, evidence, book, mail):
+    """Re-evaluate eligibility against current local history on display and save."""
+    lead = book.get(host,{})
+    records = mail.get("records",{})
+    row = records.get(host,{})
+    if (not evidence or evidence.get("state")=="Excluded" or lead.get("status") in STATUS[2:]
+            or lead.get("stage","Research") not in STAGES[:2]
+            or EMAIL.fullmatch(lead.get("contact","")) or mail_hold(row)
+            or any(row.get(k) for k in ("draft","reply","follow_reserved","reservations"))
+            or any(related(host,h) for h in EXCLUDE)):
+        return None
+    key = prior_recipient(mail,host)
+    if row and not key:
+        return None
+    if key:
+        matches = evidence.get("matched",{})
+    elif evidence.get("proof"):
+        matches = evidence.get("contacts",{})
+    else:
+        return None
+    choices = [(addr,url) for addr,url in matches.items() if EMAIL.fullmatch(addr)
+               and website(url)==host and url in evidence.get("pages",[])
+               and (not key or fingerprint(addr)==key)]
+    if len(choices)!=1:
+        return None
+    addr,url = choices[0]
+    digest = fingerprint(addr)
+    if digest in mail.get("blocked",[]):
+        return None
+    for other,item in book.items():
+        contact = item.get("contact","")
+        if other!=host and (related(host,other) or item.get("blocked_email")==digest
+                or (EMAIL.fullmatch(contact) and fingerprint(contact)==digest)):
+            return None
+    if any(h!=host and (related(host,h) or r.get("recipient")==digest) for h,r in records.items()):
+        return None
+    # Bind the checkbox to the evidence actually displayed. A changed match
+    # must never silently replace a choice from a previously opened tab.
+    token = sha256(json.dumps([host,addr,url,row,mail.get("account")],sort_keys=True).encode()).hexdigest()
+    return addr,url,token
+
+
+def proposal_field(host, evidence, book, mail):
+    offer = proposed_contact(host,evidence,book,mail)
+    row = mail.get("records",{}).get(host,{})
+    if not offer:
+        if (row.get("sent") and evidence and not EMAIL.fullmatch(book.get(host,{}).get("contact",""))
+                and not mail_hold(row)):
+            return '<p class="hint">No unique eligible match with Zoho Sent. Check the original recipient and the company page manually.</p>'
+        return ""
+    addr,url,token = offer
+    reason = "Matches the original Zoho recipient" if row.get("sent") else "One public business email found"
+    if not evidence.get("proof"):
+        reason += " · Business fit requires your independent check"
+    replace = " This replaces the saved phone number." if book.get(host,{}).get("contact") else ""
+    return (f'<div class="note"><b>{reason}</b><p>{esc(addr)} · {anchor(url,"Open source page")}</p>'
+            f'<label><input type="checkbox" name="accept_contact" value="{token}"> '
+            f'I checked this email on the source page. Save it with its source.{replace}</label></div>')
+
+
+def verification_panel(evidence,book,mail,explicit=False):
+    if not evidence and not explicit:
+        return ""
+    names = {website(p[1]):p[0] for p in PICKS}
+    rows = []
+    for host,ev in evidence.items():
+        offer = proposed_contact(host,ev,book,mail)
+        if not offer:
+            continue
+        address,url,_ = offer
+        history = mail.get("records",{}).get(host,{})
+        name = book.get(host,{}).get("name") or names.get(host) or ev.get("company") or host
+        reason = "Zoho Sent match" if history.get("sent") else "Public email"
+        rows.append((not history.get("sent"),host,
+                     f'<article><span class="tag">{reason}</span><h3>{esc(name)}</h3>'
+                     f'<p>{esc(address)} · {anchor(url,"Source page")}</p>'
+                     f'<p class="hint">{esc(mail_label(history) or "No matching sent history")}</p>'
+                     f'<a href="#site-{esc(host)}">Review company and approve details</a></article>'))
+    if not rows and not explicit:
+        return ""
+    description = ("Open the source, then review the company and select the email checkbox. "
+                   "Nothing is saved until you approve it." if rows else
+                   "No new email suggestions. Check the company cards below for missing evidence, saved details or prior outreach.")
+    return (f'<h2 id="verify">Customer verification · {len(rows)} to review</h2>'
+            f'<p class="hint">{description}</p><div class="grid">'+
+            "".join(row[2] for row in sorted(rows))+'</div>')
+
+
+def accept_contact(host, decision, form, evidence, book, mail):
+    if decision["status"] not in STATUS[:2] or not form.get("accept_contact"):
+        return save_channel(host,decision,form,evidence)
+    if form.get("remove_contact") or form.get("manual","").strip() or form.get("channel"):
+        raise Problem("Choose either the proposed email or a manual contact change.")
+    offer = proposed_contact(host,evidence,book,mail)
+    if not offer or form["accept_contact"]!=offer[2]:
+        raise Problem("The proposed contact or Zoho history changed. Reload the review and check the source.")
+    address,url,_ = offer
+    decision.update(contact=address,source_url=url,contact_date=date.today().isoformat())
+    if prior_recipient(mail,host):
+        decision["public_recipient"]=fingerprint(address)
+
+
+def inspect_site(link, fetch=fetch_page, cities=MARKETS["hyderabad"], recipient=None):
     host = website(link)
     result = dict(contacts={}, pages=[], tags=[], state="Manual check needed")
     if not host or any(host == d or host.endswith("."+d) for d in EXCLUDE):
@@ -512,6 +694,9 @@ def inspect_site(link, fetch=fetch_page, cities=MARKETS["hyderabad"]):
         parsed = urlsplit(link)
         root = "https://"+parsed.netloc+"/"
         pending = [link]
+        if recipient and host in CONTACT_PAGES and link!=CONTACT_PAGES[host]:
+            pending.append(CONTACT_PAGES[host])
+        matched = {}
         if parsed.path not in ("", "/"):
             pending.append(root)
         contacts = {}
@@ -537,6 +722,12 @@ def inspect_site(link, fetch=fetch_page, cities=MARKETS["hyderabad"]):
                 return dict(contacts={}, pages=[], tags=[], state="Excluded")
             if not text:
                 continue
+            name = company_name(page,host)
+            if name:
+                result.setdefault("company",name)
+            if recipient:
+                for address in match_published(page,host,recipient):
+                    matched.setdefault(address,url)
             match, tags = site_evidence(page, host, heading, cities)
             if match:
                 result.update(state="Company site match", tags=tags, proof=url)
@@ -558,6 +749,10 @@ def inspect_site(link, fetch=fetch_page, cities=MARKETS["hyderabad"]):
                         pending.insert(0 if "contact" in path.lower() else len(pending), nxt)
         if result.get("proof"):
             result["contacts"] = contacts
+        # Matching Sent establishes only the contact, never distributor fit.
+        if matched and (result.get("company") or result.get("proof") or
+                        host in {website(p[1]) for p in PICKS}):
+            result["matched"] = matched
     except Exception:
         # An unavailable third-party site must never cancel the daily review.
         pass
@@ -629,7 +824,7 @@ def change_runner(folder, restore=False):
     new = Path(__file__).read_bytes()
     old = target.read_bytes()
     same = signature(old) == signature(new)
-    previous = signature(old) in (PREVIOUS_REVIEW, REPO_V1, ACQUISITION_V1, ACQUISITION_V2, ACQUISITION_V3, ACQUISITION_V4)
+    previous = signature(old) in (PREVIOUS_REVIEW, REPO_V1, ACQUISITION_V1, ACQUISITION_V2, ACQUISITION_V3, ACQUISITION_V4, ACQUISITION_V5)
     if restore:
         if not (same or previous) or not backup.is_file() or signature(backup.read_bytes()) != ORIGINAL:
             raise Problem("Runner or backup differs from the expected version. Nothing changed.")
@@ -760,8 +955,9 @@ def advance(form, old, result):
     result.update(stage=stage, segment=group, follow=due, history=history,
                   approved=form.get("approved")=="yes")
     if old.get("contact"):
-        for field in ("contact","source_url","contact_date"):
-            result[field] = old[field]
+        for field in ("contact","source_url","contact_date","public_recipient"):
+            if field in old:
+                result[field] = old[field]
     return result
 
 
@@ -838,7 +1034,7 @@ def site_panel(host, evidence, action, offline):
     if not evidence.get("proof"):
         return f"""<div class="note amber"><b>Manual check needed</b> {links}
         <p>We could not link local retail supply and recurring operations to this business on one page.
-        Automatic contacts are hidden. Verify the business directly before recording a decision.</p></div>"""
+        Verify the business directly. A matching Zoho address alone cannot establish fit.</p></div>"""
     links = anchor(evidence["proof"], "Review business evidence")
     contacts = "".join(f'<div>{esc(value)} · {anchor(url,"Check source")}</div>'
                        for value,url in evidence["contacts"].items())
@@ -853,8 +1049,14 @@ def choices(values, current):
     return "".join(f'<option{" selected" if v == current else ""}>{esc(v)}</option>' for v in values)
 
 
-def form_for(host, action, evidence, saved=None, group="Unassigned"):
+def form_for(host, action, evidence, saved=None, group="Unassigned", *, book=None, mail=None):
     old = saved or {}
+    book,mail = book or {},mail or {}
+    event = mail.get("records",{}).get(host,{})
+    initial = "Replied" if event.get("reply") else "Contacted" if event.get("sent") else "Research"
+    name = old.get("name") or next((p[0] for p in PICKS if website(p[1])==host),evidence.get("company",""))
+    if group=="Unassigned" and evidence.get("proof"):
+        group = segment(evidence.get("tags",[]))
     fit = old.get("status") in STATUS[:2]
     selected = " selected" if fit else ""
     check = " checked" if fit else ""
@@ -863,11 +1065,12 @@ def form_for(host, action, evidence, saved=None, group="Unassigned"):
     auto = " checked" if old.get("auto_to") and EMAIL.fullmatch(old.get("contact","")) and old["auto_to"]==fingerprint(old["contact"]) else ""
     channels = choices(evidence.get("contacts",{}),"")
     clear = '<label><input type="checkbox" name="remove_contact" value="yes"> Remove saved contact</label>' if old.get("contact") else ""
-    return f"""<details><summary>{"Update review and follow-up" if saved else "Record my independent check"}</summary>
+    expanded = " open" if proposed_contact(host,evidence,book,mail) else ""
+    return f"""<details{expanded}><summary>{"Update review and follow-up" if saved else "Record my independent check"}</summary>
     <form method="post" action="{action}" autocomplete="off">
     <input type="hidden" name="source" value="{esc(host)}">
     <div class="grid">
-    <label>Business name <input type="text" name="name" value="{esc(old.get('name',''))}" required maxlength="100"></label>
+    <label>Business name <input type="text" name="name" value="{esc(name)}" required maxlength="100"></label>
     <label>Website domain you verified <input type="text" name="domain" value="{esc(host)}" required></label>
     <label>Review outcome<select name="decision" required>
     <option value="">Choose an outcome</option><option value="fit"{selected}>Confirm fit using the checks below</option>
@@ -881,8 +1084,9 @@ def form_for(host, action, evidence, saved=None, group="Unassigned"):
     <label>Problem confirmed by the business<select name="need"><option value="">No problem confirmed yet</option>{choices(NEEDS,old.get('need'))}</select></label>
     <label><input type="checkbox" name="pilot" value="yes"{pilot}> A decision-maker agreed to discuss a pilot.</label>
     <p class="hint">Qualified requires all three checks, a confirmed problem and agreement to discuss a pilot.</p>
-    <div class="grid"><label>Sales stage<select name="stage">{choices(STAGES,old.get("stage","Research"))}</select></label>
+    <div class="grid"><label>Sales stage<select name="stage">{choices(STAGES,old.get("stage",initial))}</select></label>
     <label>Next follow-up <input type="date" name="follow" value="{esc(old.get('follow',''))}"></label></div>
+    {proposal_field(host,evidence,book,mail)}
     <label>Public contact I checked on the source page<select name="channel">
     <option value="">Keep current contact, if any</option>{channels}</select></label>
     <details><summary>Add a business contact manually</summary>
@@ -928,9 +1132,13 @@ def checked_prospect(domain, book, state):
         raise Problem("Save a checked business email and its source in the review first.")
     page = CompanyHTML()
     page.parts = [email]
-    if email not in business_channels(page,domain):
-        raise Problem("A supported company mailbox is required.")
     key = fingerprint(email)
+    record = state.get("records",{}).get(domain,{})
+    prior_public = (state.get("provider")=="zoho" and email.split("@")[1]==domain
+                    and record.get("campaign") and record.get("sent")
+                    and lead.get("public_recipient")==record.get("recipient")==key)
+    if email not in business_channels(page,domain) and not prior_public:
+        raise Problem("A supported company mailbox is required.")
     if key in state.get("blocked",[]):
         raise Problem("Suppressed mailbox.")
     for h, row in book.items():
@@ -943,7 +1151,6 @@ def checked_prospect(domain, book, state):
     for h, row in records.items():
         if h!=domain and (related(h,domain) or row.get("recipient")==key):
             raise Problem("Related email activity found. Review manually.")
-    record = records.get(domain,{})
     if any(record.get(k) for k in ("stop","bounce","reply","hold","draft")):
         raise Problem("Existing draft, response, delivery issue or opt-out. Review the mailbox.")
     if state.get("provider")=="zoho" and record.get("sent"):
@@ -956,6 +1163,8 @@ def eligible(domain, book, state, follow=False):
     lead = checked_prospect(domain,book,state)
     record = state.get("records",{}).get(domain,{})
     key = fingerprint(lead["contact"])
+    if not follow and lead.get("public_recipient"):
+        raise Problem("This address was confirmed from previous outreach. No repeat introduction.")
     history = [stage for day,stage in lead.get("history",[])]
     if follow and state.get("provider")=="zoho":
         _,due = planned_step(record,lead)
@@ -1265,11 +1474,14 @@ def dashboard(book, stats):
 
 def render(rows,count,theme,book,action,err="",offline=False,evidence=None,mail=None):
     mail = mail or {}
+    saved_book = book
     sales = follow_panel(book,mail)
     book = mail_view(book,mail)
     events = mail.get("records",{})
     if evidence is None:
         evidence = {r["host"]: r["evidence"] for r in rows if "evidence" in r}
+    def review_form(host,ev,saved=None,group="Unassigned"):
+        return form_for(host,action,ev,saved,group,book=saved_book,mail=mail)
     known = {website(p[1]) for p in PICKS}
     picks = [p for p in PICKS if website(p[1]) not in book and not mail_hold(events.get(website(p[1]),{}))]
     stats = outcomes(book)
@@ -1281,7 +1493,7 @@ def render(rows,count,theme,book,action,err="",offline=False,evidence=None,mail=
     pending = [r for r in new if not evidence.get(r["host"],{}).get("proof")]
     ready = sum(v["status"]=="Qualified" for v in book.values())
     target = "sales" if mail.get("provider")=="zoho" else "due"
-    mode = "Offline" if offline else f"{count} search results checked"
+    mode = "Offline" if offline else "No Brave search" if theme=="Customer verification" else f"{count} search results checked"
     out = [f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <title>Bolcash | Distributor sales</title><style>{STYLE}</style><body>
     <header><div><strong>BOLCASH &nbsp; / &nbsp; CUSTOMER ACQUISITION</strong>
@@ -1291,6 +1503,7 @@ def render(rows,count,theme,book,action,err="",offline=False,evidence=None,mail=
     <a href="#qualified">Qualified · {ready}</a><a href="#finish">Finish</a></nav>"""]
     if err:
         out.append('<p class="note amber">'+esc(err)+'</p>')
+    out.append(verification_panel(evidence,saved_book,mail,theme=="Customer verification"))
     out.append(sales)
     out.append(dashboard(book,stats))
     out.append(mail_panel(mail))
@@ -1299,7 +1512,10 @@ def render(rows,count,theme,book,action,err="",offline=False,evidence=None,mail=
     We check up to five new sites. A matching page needs a business name consistent with the domain, local supply, retail customers and recurring operations. Scores reflect search text only.
     Confirm each business and its needs yourself. No messages are sent.</details>""")
     if not matches:
-        out.append("<p>"+("Offline review. No websites requested." if offline else "No new sites passed the company check. Review starting companies or inspect pending sites.")+"</p>")
+        summary = "No new sites passed the company check. Review starting companies or inspect pending sites."
+        if theme=="Customer verification":
+            summary = "Checking existing businesses only. No discovery searches requested."
+        out.append("<p>"+("Offline review. No websites requested." if offline else summary)+"</p>")
     for r in matches:
         host = r["host"]
         ev = evidence.get(host,{})
@@ -1308,7 +1524,7 @@ def render(rows,count,theme,book,action,err="",offline=False,evidence=None,mail=
         {anchor(r["url"],host)}<p>{esc(r["description"])}</p>{chips}
         {site_panel(host,ev,action,offline)}
         <div class="question"><b>Ask</b> &nbsp; {esc(r['question'])}</div>
-        {form_for(host,action,ev,group=segment(ev.get("tags") or r["tags"]))}</article>""")
+        {review_form(host,ev,group=segment(ev.get("tags") or r["tags"]))}</article>""")
     out.append(f'<h2 id="manual">Manual checks · {len(pending)}</h2>')
     if pending:
         out.append('<p class="hint">These are unverified links. Check the site owner before recording a business.</p>')
@@ -1317,7 +1533,7 @@ def render(rows,count,theme,book,action,err="",offline=False,evidence=None,mail=
         ev = evidence.get(host,{})
         out.append(f"""<article id="site-{esc(host)}"><h3>{anchor(row["url"], host)}</h3>
         {site_panel(host,ev,action,offline)}
-        {form_for(host,action,ev,group=segment(row["tags"]))}</article>""")
+        {review_form(host,ev,group=segment(row["tags"]))}</article>""")
     out.append('<h2 id="start">Starting companies</h2><p class="hint">Separate from the daily search. Confirm current details before saving.</p>')
     for name,link,summary,question,demo in picks:
         host = website(link)
@@ -1329,11 +1545,13 @@ def render(rows,count,theme,book,action,err="",offline=False,evidence=None,mail=
         <b>{esc(mail_label(event))}</b>
         {anchor(link,host)}<p>{esc(summary)}</p>{site_panel(host,ev,action,offline)}
         <div class="question"><b>Ask</b> &nbsp; {esc(question)}</div><p>{esc(demo)}</p>
-        {form_for(host,action,ev,group=segment(ev.get("tags",[])))}</article>""")
+        {review_form(host,ev,group=segment(ev.get("tags",[])))}</article>""")
     for host in sorted(previous_prospects(mail)-known-set(book)):
         out.append(f'<article id="site-{esc(host)}"><h3>{esc(host)}</h3>'
                    '<p>Found in Sent. Verify the business and published address independently.</p>'
-                   +form_for(host,action,{})+'</article>')
+                   +'<p>'+esc(mail_label(events[host]))+'</p>'
+                   +site_panel(host,evidence.get(host,{}),action,offline)
+                   +review_form(host,evidence.get(host,{}))+'</article>')
     out.append('<h2 id="saved">My reviews</h2><div id="qualified"></div>')
     if not book:
         out.append("<p>No reviews saved yet.</p>")
@@ -1375,7 +1593,7 @@ def render(rows,count,theme,book,action,err="",offline=False,evidence=None,mail=
         else:
             out.append(f'<p>{esc(host)}</p>')
         if r["status"] != "Do not contact" and not events.get(host,{}).get("stop"):
-            out.append(form_for(host,action,ev,r))
+            out.append(review_form(host,ev,r))
         out.append("</article>")
     out.append(f"""<footer id="finish"><form method="post" action="{action}close"><button>Finish review</button></form>
     <p class="hint">Reviews and any connected mail activity stay on this computer. This session expires after four hours.</p></footer></main></body></html>""")
@@ -1386,7 +1604,7 @@ def save_channel(domain, decision, form, evidence):
     if decision["status"] not in STATUS[:2]:
         return
     if form.get("remove_contact") == "yes":
-        for field in ("contact", "source_url", "contact_date"):
+        for field in ("contact", "source_url", "contact_date", "public_recipient"):
             decision.pop(field, None)
         return
     manual = form.get("manual","").strip()
@@ -1408,6 +1626,7 @@ def save_channel(domain, decision, form, evidence):
             raise Problem("Check this contact on the company site first.")
     else:
         return
+    decision.pop("public_recipient",None)
     decision.update(contact=channel, source_url=entry, contact_date=date.today().isoformat())
 
 
@@ -1424,11 +1643,13 @@ def approve_drafts(decision, form, old):
     decision["auto_to"] = key
 
 
-def server_for(folder,rows,count,theme,err="",offline=False):
+def server_for(folder,rows,count,theme,err="",offline=False,checks=None):
     path=folder/"reviews.json"
     lock=threading.Lock()
     book=read_book(path)
     evidence = {r["host"]: r["evidence"] for r in rows if "evidence" in r}
+    if checks and not offline:
+        evidence.update(checks)
     allowed=set(book)|{r["host"] for r in rows}|{website(p[1]) for p in PICKS}
     candidates = {row["host"]:row for row in rows}
     sites = {domain: "https://"+domain+"/" for domain in book}
@@ -1481,10 +1702,13 @@ def server_for(folder,rows,count,theme,err="",offline=False):
                     if event.get("stop") and form.get("decision")!="block":
                         raise Problem("Email opt-out. Do not contact this company.")
                     if form.get("operation") == "research":
-                        if offline or source not in allowed or book.get(source, {}).get("status") in STATUS[2:]:
+                        if (offline or source not in (allowed | previous_prospects(mail))
+                                or mail_hold(event) or book.get(source, {}).get("status") in STATUS[2:]):
                             raise Problem("Site checks require an active prospect in live mode.")
                         if source not in evidence:
-                            evidence[source] = inspect_row(candidates[source]) if source in candidates else inspect_site(sites[source], cities=MARKETS["both"])
+                            evidence[source] = inspect_row(candidates[source]) if source in candidates else inspect_site(
+                                sites.get(source,"https://"+source+"/"),cities=MARKETS["both"],
+                                recipient=prior_recipient(mail,source))
                         if evidence[source].get("state") == "Excluded":
                             return self.answer(303, location=route+"#manual")
                         return self.answer(303, location=route+"#site-"+source)
@@ -1492,7 +1716,7 @@ def server_for(folder,rows,count,theme,err="",offline=False):
                     if (decision["status"] in STATUS[:2] and
                             evidence.get(domain,{}).get("state") == "Excluded"):
                         raise Problem("Excluded page. Verify the distributor on its own website.")
-                    save_channel(domain, decision, form, evidence.get(domain,{}))
+                    accept_contact(domain,decision,form,evidence.get(domain,{}),book,mail)
                     stage = decision.get("stage")
                     if stage in STAGES[:3] and event.get("sent") and decision["status"] in STATUS[:2]:
                         if stage=="Replied" and not event.get("reply"):
@@ -1533,6 +1757,7 @@ def add_options(parser):
     parser.add_argument("--queries", type=int, choices=range(1, len(THEMES)+1),
                         help="Brave searches per run (default 1). Save for the existing task with --install.")
     mode=parser.add_mutually_exclusive_group()
+    mode.add_argument("--verify",action="store_true",help="Check existing companies against public sites and cached Zoho history without Brave")
     mode.add_argument("--offline",action="store_true",help="Review starting companies and past checks without a search")
     mode.add_argument("--install",action="store_true",help="After a successful search back up and replace the original runner")
     mode.add_argument("--refresh-runner",action="store_true",help="Upgrade a known installed review without a Brave search")
@@ -1579,7 +1804,10 @@ def main(args=None):
         theme = topics[0][0] if limit == 1 else f"Up to {limit} searches • "+", ".join(dict.fromkeys(t[0].split(" / ")[0] for t in topics))
         book = read_book(folder/"reviews.json")
         rows,count,err=[],0,""
-        if not args.offline:
+        verifying = getattr(args,"verify",False)
+        if verifying:
+            theme = "Customer verification"
+        elif not args.offline:
             try:
                 rows,count,err=live(folder,[t[1] for t in topics])
                 rows = research_queue(rows, {**book, **mail_state(folder).get("records",{})})
@@ -1589,7 +1817,10 @@ def main(args=None):
                 err="Install httpx and pywin32 in the Python environment used by the original Leads task."
             except Exception as error:
                 err="Check your Windows login, saved key and connection ("+type(error).__name__+")."
-        server,url,finished=server_for(folder,rows,count,theme,err,args.offline)
+        checks = {} if args.offline else verify_customers(book,mail_state(folder))
+        if checks or verifying:
+            console(f"Checked {len(checks)} existing company sites. Review any suggested contacts before saving.")
+        server,url,finished=server_for(folder,rows,count,theme,err,args.offline,checks)
         with server:
             console("Review on this PC only: "+url)
             if not webbrowser.open_new_tab(url):
