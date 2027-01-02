@@ -64,6 +64,27 @@ To return to the previous runner, use the same version you installed.
 python -m bots qualify --restore
 ```
 
+### Automatic customer verification
+
+Close old reviews with **Finish review**. After pulling the new release on your Windows PC run these commands. The first command upgrades the already installed standalone Leads runner, preserving its backup, budget, region and task time. Skip it for a one-time check or if you have no scheduled Leads task.
+
+```powershell
+python -m bots qualify --refresh-runner
+python -m bots zoho sync --read-only
+python -m bots qualify --verify
+```
+
+The second command refreshes local mail history without creating drafts. The third opens **Customer verification** using public HTTPS pages and the local Zoho snapshot. It uses no Brave quota. The scheduled Leads review includes the same checks after upgrading. Use **--offline** for a review without any website checks.
+
+1. In **Customer verification**, open **Source page** to compare the actual business email with Zoho Sent. Click **Review company and approve details**. Check the proposed business name, website, customer group, sales stage and previous mail dates.
+2. For a new review, choose **Confirm fit using the checks below** only after checking each business fact. An address match alone cannot verify local distribution, buying intent, ownership or mailbox deliverability. Keep manually saved details if they are more accurate.
+3. Check **I checked this email on the source page** to accept the suggested email and source together. Leave the contact dropdown unchanged. A saved phone number will be replaced only if you choose the proposed email. Click **Save my review**. Automatic drafts and Sheets export have separate checkboxes. Leave them unchecked unless approved. This command cannot write to Zoho or send a message.
+4. After **Finish review**, run `python -m bots zoho followups` for updated local priorities.
+
+The review checks up to six existing sites per run including starting companies, eligible earlier introductions and reviewed prospects missing an email. Larger queues rotate daily. Existing drafts, multiple prior sends, replies, held conversations and excluded businesses are skipped. Unavailable pages, conflicting recipients or ambiguous results may require manual checking. Unapproved suggestions expire with the review.
+
+For new prospects, a unique role or brand mailbox requires business evidence. For a single prior Zoho introduction, the checker compares the published email with the locally stored recipient fingerprint. A named company-domain mailbox is offered only if it matches that introduction. The bot does not transmit the recipient or mail history to the website. A match can be reviewed on a partial site without granting business fit. The website and Zoho match must be checked by the operator. When local history changes during review, reload and compare it before saving. The normal fresh-mail checks and duplicate protections still apply before creating a draft.
+
 ### Find and verify customers
 
 1. In PowerShell run `python -m bots qualify`. **Site matches** shows new sites with supporting evidence. **Manual checks** separates incomplete and unchecked sites. A search with no verified site matches is a valid result. **Starting companies** includes JasKaur, Pushkal, 10V, Ratan Impex, [Rozbasket](https://rozbasket.com/bulk) and [Nandanaaya](https://nandanaayaspices.com/). These six suggestions do not count as new discoveries.
@@ -71,14 +92,14 @@ python -m bots qualify --restore
 3. Open **Record my independent check**. Enter the verified business name. Confirm the website and choose **Confirm fit using the checks below**. Check the three facts only when verified. Select a customer group. You can save one checked business contact with its source, or leave it blank. **Add a business contact manually** accepts an Indian business number or supported role/brand email and a matching HTTPS source page.
 4. Leave **No problem confirmed yet** selected until the business confirms an issue. Leave the pilot box unchecked until a decision-maker agrees. Save with **Save my review**. A verified business is **Fit verified**. A confirmed need plus pilot agreement makes it **Qualified**.
 5. In **My reviews**, use **Update review and follow-up** to record the current stage and **Next follow-up** date. Check **Follow-ups** daily for overdue and due items. These reminders appear in the local review. Drafts in English and Telugu are for permitted conversations only. The bot never sends messages or treats a public number as consent.
-6. Record **Demo booked**, **Demo completed**, **Pilot active**, then **Won** when the business becomes a paying customer. Record **Lost** for a closed opportunity that did not convert. Closed records leave the reminder list. The win rate uses current won and lost records only. Stage changes have a dated history. After five closed deals in a group, a smoothed win rate helps order similar prospects within an evidence tier. It never qualifies a lead.
+6. Record **Demo booked**, **Demo completed**, **Installed**, **Pilot active**, then **Won** when the business becomes a paying customer. Record **Lost** for a closed opportunity that did not convert. Closed records leave the reminder list. The win rate uses current won and lost records only. Stage changes have a dated history. After five closed deals in a group, a smoothed win rate helps order similar prospects within an evidence tier. It never qualifies a lead.
 7. **Not a fit** hides future suggestions. **Do not contact** permanently blocks that domain in this review. Either removes the local contact, reminder, history and export approval. Use **Lost** if you want to retain a closed opportunity. Click **Finish review** when done.
 
 ### Search volume and website checks
 
-The bot rotates through 12 topics. The default area is Hyderabad and Secunderabad. Choose a wider area with the regional setup above. A search checks up to 20 results per topic. It filters known directories, competitors, articles, jobs and exporter listings without local retail and operational signals. Search scores describe keyword matches. The strongest page per hostname is retained in memory. For a site match, one page must show a name consistent with its domain, direct supply evidence, geography, trade, consumer goods, retail customers and an operating signal. The bot excludes known publishers and directories, closed outlets, dealer recruitment, agencies, transport offers and business-sale listings. It hides automatically extracted contacts until the site passes this check. Click **Review business evidence** to see why a business appeared, then check the public contact source. Short names, initials and different brand domains can require manual review. It is still a research suggestion.
+The bot rotates through 12 topics. The default area is Hyderabad and Secunderabad. Choose a wider area with the regional setup above. A search checks up to 20 results per topic. It filters known directories, competitors, articles, jobs and exporter listings without local retail and operational signals. Search scores describe keyword matches. The strongest page per hostname is retained in memory. For a site match, one page must show a name consistent with its domain, direct supply evidence, geography, trade, consumer goods, retail customers and an operating signal. The bot excludes known publishers and directories, closed outlets, dealer recruitment, agencies, transport offers and business-sale listings. New prospects must pass this check to show automatically extracted contacts. Click **Review business evidence** to see why a business appeared, then check the public contact source. Short names, initials and different brand domains can require manual review. It is still a research suggestion.
 
-The live run visits up to five new domains for evidence and public contact details. Further checks require a click. The checker uses HTTPS, checks robots rules, rejects nonpublic addresses and off-domain redirects, and examines up to three pages per domain. Restricted, large or JavaScript-only websites may require manual review. It looks for a narrow set of business mailboxes and labelled Indian telephone numbers. It cannot verify deliverability, ownership or buying intent. The offline command makes no network requests.
+The live run visits up to five new domains and up to six existing sites for evidence and public contact details. Further checks require a click. The checker uses HTTPS, checks robots rules, rejects nonpublic addresses and off-domain redirects, and examines up to three pages per domain. Restricted, large or JavaScript-only websites may require manual review. It looks for a narrow set of business mailboxes and labelled Indian telephone numbers. It cannot verify deliverability, ownership or buying intent. The offline command makes no network requests.
 
 To try three Brave searches once, run `python -m bots qualify --queries 3`. Each additional search can use provider quota. To save that budget for future live runs use `python -m bots qualify --install --queries 3`. Return to one with `python -m bots qualify --install --queries 1`. On a provider failure, the bot keeps available results for this review and skips installation.
 
@@ -103,7 +124,7 @@ python -m bots.lead_generation.pipeline_sheets
 ### Tests
 
 ```powershell
-python -m unittest tests.test_qualified_leads tests.test_acquisition tests.test_distributor_sources tests.test_outreach -v
+python -m unittest tests.test_qualified_leads tests.test_acquisition tests.test_distributor_sources tests.test_outreach tests.test_verification -v
 ```
 
 Tests use temporary files, synthetic websites and API responses, and a local HTTP server.
