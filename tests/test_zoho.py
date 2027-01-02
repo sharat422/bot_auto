@@ -3,6 +3,10 @@ from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
 import json
+import os
+import runpy
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -173,3 +177,40 @@ class Zoho(unittest.TestCase):
             self.assertNotIn("--create",cmd)
             with self.assertRaises(q.Problem):
                 z.schedule("26:00")
+
+    def test_scheduled_launcher_syncs_and_replaces_stale_status(self):
+        script = Path(z.__file__).with_name("zoho_daily.py")
+        root = self.folder / "Bolcash" / "Leads"
+        root.mkdir(parents=True)
+        status = root / "zoho-status.txt"
+        status.write_text("old OK")
+        client = Client(**{"Sent Items": wire()})
+        client.login = Mock(return_value=("OK", []))
+        with (patch.dict(os.environ, LOCALAPPDATA=str(self.folder)),
+              patch.object(sys, "path", sys.path[:]),
+              patch.object(z, "settings", return_value=(OWNER, "imappro.zoho.in", "test")) as settings,
+              patch.object(z.imaplib, "IMAP4_SSL") as connect,
+              self.assertRaises(SystemExit) as result):
+            connect.return_value.__enter__.return_value = client
+            runpy.run_path(str(script), run_name="__main__")
+        self.assertEqual(result.exception.code, 0)
+        settings.assert_called_once_with(root, False)
+        client.append.assert_not_called()
+        self.assertTrue(client.searches)
+        self.assertIn(HOST, q.mail_state(root)["records"])
+        self.assertNotIn("old", status.read_text())
+        self.assertTrue(status.read_text().strip().endswith(" OK"))
+
+    def test_scheduled_launcher_logs_missing_setup_from_other_directory(self):
+        script = Path(z.__file__).resolve().with_name("zoho_daily.py")
+        root = self.folder / "Bolcash" / "Leads"
+        root.mkdir(parents=True)
+        status = root / "zoho-status.txt"
+        status.write_text("old OK")
+        result = subprocess.run([sys.executable, "-E", str(script)], cwd=self.folder,
+                                env=dict(os.environ, LOCALAPPDATA=str(self.folder)),
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertNotIn("old OK", status.read_text())
+        self.assertIn(result.stdout.strip(), status.read_text())
