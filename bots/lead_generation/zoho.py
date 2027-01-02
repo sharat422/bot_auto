@@ -296,10 +296,11 @@ def run(folder,args):
 
 
 def main(args=None):
-    if args is None:
+    # The CLI passes a Namespace, while zoho_daily.py passes ["sync"].
+    if args is None or isinstance(args, (list, tuple)):
         parser = argparse.ArgumentParser(description=__doc__)
         add_options(parser)
-        args = parser.parse_args()
+        args = parser.parse_args(args)
     folder = Path(os.environ.get("LOCALAPPDATA",Path.home()/".local"/"share"))/"Bolcash"/"Leads"
     try:
         folder.mkdir(parents=True,exist_ok=True)
