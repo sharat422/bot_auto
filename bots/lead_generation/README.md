@@ -14,6 +14,36 @@ This runs the full daily workflow and prints the leads section. No outbound acti
 Run from the root of the repository in PowerShell with Python 3.12.
 The review runs as a separate command so existing CRM and dashboard runs keep their behavior.
 
+### Phase 4 · Regional discovery and introductions
+
+Close old reviews with **Finish review**. In your repository on Windows, run the following once. The last command makes up to **12 Brave requests per run** and saves the budget and both-state region for the existing task after a successful search. Choose a lower value, for example 3, to conserve your plan. There is no increase in the saved budget until you install with that option.
+
+```powershell
+git pull --ff-only origin main
+python -m bots zoho sync --read-only
+python -m bots qualify --install --region both --queries 12
+```
+
+**What to review**
+
+1. Expand **Daily report**. A live run checks up to 60 unique candidates, in groups of five, and lists up to 20 with a live evidence page and a supported public email or phone. The goal is 10–20. A shortfall is reported even when a provider fails. All 15 areas rotate, with both states searched in runs of two or more queries under `--region both` if the provider completes the requests.
+2. Open **Distributor sites to verify**. Check **Review business evidence** and **Check source**. A local retail distribution workflow earns 50 points. Dues or returns add 15, delivery and field sales each add 10, a published business email adds 10 and a phone adds 5. Previous segment outcomes can break ties. The score does not establish buying interest.
+3. In **Record my independent check**, check the business name, select **Confirm fit using the checks below** and confirm each verified fact. Select the appropriate customer group, keep **Research** for an uncontacted company and accept one checked email with its source. Save with **Save my review**. Keep phone-only prospects for manual review. Saving a lead does not authorize email.
+4. Under **My reviews**, read **First email · Zoho draft only**. When you have permission, check Zoho Sent and confirm the checkbox. Click **Queue one Zoho introduction**. This creates local approval for the displayed recipient and personalized text. Editing the review or clicking **Cancel queued introduction** clears it before sync. The separate follow-up checkbox is optional. This text version includes Google Play and an invitation to a full demo. To include a video, use the existing [manual video draft command](OUTREACH.md) instead of queuing.
+5. Click **Finish review**. The next regular Zoho sync handles approved introductions, or run `python -m bots zoho sync` to process them now. This also processes enabled follow-ups. Each introduction needs fresh website proof, the same published address and a fresh mailbox scan. Approval is valid through the day after you queue it. The bot creates at most 20 unsent introductions per sync and never sends. Review **Zoho Mail → Drafts** before sending manually. For a pause, check `introductions.txt` and the company's current review. If the append result is uncertain, inspect Drafts and Sent before any manual action.
+
+**Local reports and limits**
+
+```powershell
+Get-Content "$env:LOCALAPPDATA\Bolcash\Leads\daily-report.txt"
+Get-Content "$env:LOCALAPPDATA\Bolcash\Leads\introductions.txt"
+```
+
+The first file is overwritten by each live discovery run, even with partial search results. It includes company evidence links and contact types, each company's latest reply today or yesterday, pending demo requests and booked demos. Review older threads in Zoho. A missing or older mail snapshot produces a warning. The second file summarizes the latest regular Zoho sync. The read-only sync never creates drafts. Offline and verification-only runs preserve the discovery report.
+
+The shortlist excludes starting companies, saved reviews, known mailbox activity, blocked contacts and duplicates. It uses the local Zoho snapshot, so contacts outside the scanned folders can be missed. Check other sales records before authorizing a draft. A rolling 30-day local history stores domain and contact fingerprints for returned prospects. Same-day reruns can show unsaved prospects again. Search snippets, raw unsaved contact details and message bodies are omitted from the report. Keep this folder private.
+
+
 ### Preview without an API key
 
 ```powershell
@@ -97,9 +127,9 @@ For new prospects, a unique role or brand mailbox requires business evidence. Fo
 
 ### Search volume and website checks
 
-The bot rotates through 12 topics. The default area is Hyderabad and Secunderabad. Choose a wider area with the regional setup above. A search checks up to 20 results per topic. It filters known directories, competitors, articles, jobs and exporter listings without local retail and operational signals. Search scores describe keyword matches. The strongest page per hostname is retained in memory. For a site match, one page must show a name consistent with its domain, direct supply evidence, geography, trade, consumer goods, retail customers and an operating signal. The bot excludes known publishers and directories, closed outlets, dealer recruitment, agencies, transport offers and business-sale listings. New prospects must pass this check to show automatically extracted contacts. Click **Review business evidence** to see why a business appeared, then check the public contact source. Short names, initials and different brand domains can require manual review. It is still a research suggestion.
+The bot rotates through 12 topics. The default area is Hyderabad and Secunderabad. Choose a wider area with the regional setup above. A search checks up to 20 results per topic. It filters known directories, competitors, articles, jobs and exporter listings without local retail and operational signals. Search keywords prioritize which websites to check. The strongest page per hostname is retained in memory. For a site match, one page must show a name consistent with its domain, direct supply evidence, geography, trade, consumer goods, retail customers and an operating signal. The bot excludes known publishers and directories, closed outlets, dealer recruitment, agencies, transport offers and business-sale listings. New prospects must pass this check to show automatically extracted contacts. Click **Review business evidence** to see why a business appeared, then check the public contact source. Short names, initials and different brand domains can require manual review. It is still a research suggestion.
 
-The live run visits up to five new domains and up to six existing sites for evidence and public contact details. Further checks require a click. The checker uses HTTPS, checks robots rules, rejects nonpublic addresses and off-domain redirects, and examines up to three pages per domain. Restricted, large or JavaScript-only websites may require manual review. It looks for a narrow set of business mailboxes and labelled Indian telephone numbers. It cannot verify deliverability, ownership or buying intent. The offline command makes no network requests.
+The live run visits up to 60 new domains and up to six existing sites for evidence and public contact details. Further checks require a click. The checker uses HTTPS, checks robots rules, rejects nonpublic addresses and off-domain redirects, and examines up to three pages per domain. Restricted, large or JavaScript-only websites may require manual review. It looks for a narrow set of business mailboxes and labelled Indian telephone numbers. It cannot verify deliverability, ownership or buying intent. The offline command makes no network requests.
 
 To try three Brave searches once, run `python -m bots qualify --queries 3`. Each additional search can use provider quota. To save that budget for future live runs use `python -m bots qualify --install --queries 3`. Return to one with `python -m bots qualify --install --queries 1`. On a provider failure, the bot keeps available results for this review and skips installation.
 
@@ -124,7 +154,7 @@ python -m bots.lead_generation.pipeline_sheets
 ### Tests
 
 ```powershell
-python -m unittest tests.test_qualified_leads tests.test_acquisition tests.test_distributor_sources tests.test_outreach tests.test_verification -v
+python -m unittest tests.test_qualified_leads tests.test_acquisition tests.test_distributor_sources tests.test_outreach tests.test_verification tests.test_discovery -v
 ```
 
 Tests use temporary files, synthetic websites and API responses, and a local HTTP server.

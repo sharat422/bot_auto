@@ -3,6 +3,7 @@ import argparse
 import base64
 from datetime import date, datetime
 from email import policy
+from email.message import EmailMessage
 from email.parser import BytesParser
 from email.utils import formatdate, make_msgid
 from getpass import getpass
@@ -223,7 +224,16 @@ def draft(folder, client, folders, account, book, state, args):
         raise q.Problem("Run Zoho setup before preparing a draft.")
     domain = q.normalized_domain(args.domain)
     lead = q.eligible(domain,book,state,args.follow_up)
-    msg = gmail.compose(lead,args.follow_up,args.video)
+    if getattr(args,"queued_intro",None):
+        if (args.follow_up or args.queued_intro != lead.get("intro_key")
+                or args.queued_intro != q.intro_token(domain,lead,state)):
+            raise q.Problem("Check the approved introduction.")
+        msg = EmailMessage(policy=policy.SMTP)
+        msg["To"] = lead["contact"]
+        msg["Subject"] = mailbox.SUBJECT
+        msg.set_content(q.email_text(lead,False,attach=False))
+    else:
+        msg = gmail.compose(lead,args.follow_up,args.video)
     if args.follow_up:
         step,_ = q.planned_step(state["records"][domain],lead)
         stats = q.template_stats(state,date.today().isoformat())
@@ -259,6 +269,49 @@ def draft(folder, client, folders, account, book, state, args):
     record["draft"] = record[flag]
     persist(folder,state)
     print("Saved one unsent Zoho draft. Check From and the recipient in Zoho Mail before sending.")
+
+
+def approved_introductions(folder, client, folders, account, book, state):
+    """Revalidate public evidence and Zoho before each unsent introduction."""
+    updates = []
+    created = 0
+    for host,lead in sorted(book.items()):
+        token = lead.get("intro_key")
+        if not token or state["records"].get(host):
+            continue
+        try:
+            age = (date.today()-date.fromisoformat(lead.get("intro_date",""))).days
+            if not 0 <= age < 2:
+                raise q.Problem("Approval expired. Review again.")
+            q.eligible(host,book,state)
+            proof = lead.get("intro_proof","")
+            if q.website(proof)!=host or token != q.intro_token(host,lead,state):
+                raise q.Problem("Review the changed recipient or message.")
+            evidence = q.inspect_site(proof,cities=q.MARKETS["both"])
+            q.confirm_intro(host,book,state,evidence,token)
+        except (q.Problem,ValueError) as exc:
+            updates.append(host+" · Paused · "+(str(exc) if isinstance(exc,q.Problem) else "Check the approval date."))
+            continue
+        # Failed scans and uncertain writes abort the batch. Never retry a
+        # reserved address, even when Drafts indexing is delayed.
+        state = sync(folder,client,folders,account,book)
+        try:
+            q.confirm_intro(host,book,state,evidence,token)
+        except q.Problem:
+            updates.append(host+" · Check changed mailbox activity.")
+            continue
+        args = argparse.Namespace(domain=host,follow_up=False,create=True,confirm_permission=True,
+                                  video=None,queued_intro=token)
+        draft(folder,client,folders,account,book,state,args)
+        updates.append(host+" · Saved in Zoho Drafts.")
+        created += 1
+        if created>=q.SHORTLIST:
+            break
+    text = [datetime.now().astimezone().isoformat(timespec="seconds"), *updates]
+    q.write(folder/"introductions.txt", ("\n".join(text)+"\n").encode("utf-8-sig"))
+    for line in updates:
+        q.console(line)
+    return state
 
 
 def approved_drafts(folder, client, folders, account, book, state):
@@ -338,6 +391,7 @@ def run(folder,args):
             state = sync(folder,client,folders,account,book)
             if args.action=="sync" and not getattr(args,"read_only",False):
                 state = approved_drafts(folder,client,folders,account,book,state)
+                state = approved_introductions(folder,client,folders,account,book,state)
             if args.action=="setup":
                 save_settings(folder,(account,host,password))
             if args.action=="draft":

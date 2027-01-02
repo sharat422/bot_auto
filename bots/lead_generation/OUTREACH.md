@@ -23,7 +23,7 @@ Try one run covering both states. This uses up to three Brave searches, with up 
 python -m bots qualify --region both --queries 3
 ```
 
-Review **Distributor sites to verify** and **Manual checks**. The top five new sites are checked automatically. Open **Review business evidence** and **Check source** before saving a contact. A site match cannot establish buying intent or permission to contact someone. The review keeps the original Hyderabad starting list separate from regional search results.
+Review **Distributor sites to verify** and the **Daily report**. Up to 60 new sites are checked automatically. See the [Phase 4 setup and draft queue](README.md) for details. Open **Review business evidence** and **Check source** before saving a contact. A site match cannot establish buying intent or permission to contact someone. The review keeps the original Hyderabad starting list separate from regional search results.
 
 After finishing the review, use the following command once to save the area and quota for your existing Leads task. Installation also performs a live search. Skip the trial above to avoid the second run.
 
@@ -40,7 +40,7 @@ Click **Finish review**. Installation checks the known runner and backup. It lea
 | andhra | Vijayawada, Visakhapatnam, Guntur, Tirupati, Kurnool, Rajahmundry, Nellore and Kakinada |
 | both | All 15 areas in rotation. Three searches a day cover the list in five consecutive days. |
 
-To switch back, use `python -m bots qualify --install --region hyderabad --queries 1`. Each search uses Brave quota. Repeating the same command on the same local day repeats the search topics. Only previous reviews and matched Zoho Mail activity are remembered. Unsaved search results can reappear.
+To switch back, use `python -m bots qualify --install --region hyderabad --queries 1`. Each search uses Brave quota. Repeating the same command on the same local day repeats the search topics. Reviewed companies and matched Zoho activity are excluded from the shortlist. Unsaved suggestions can repeat on the same day. Fingerprints suppress them on subsequent days for a 30-day window.
 
 ## 3. Connect Zoho Mail on Windows
 
