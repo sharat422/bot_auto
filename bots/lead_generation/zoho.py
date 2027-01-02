@@ -16,7 +16,7 @@ import ssl
 import subprocess
 import sys
 
-from . import gmail, mailbox, qualified as q
+from . import followups, gmail, mailbox, qualified as q
 
 # Bind the operator's mailbox without putting the address or credentials in Git.
 SENDER_KEY = "f80f580572b6256c6a8b4876a8a09b7863d401bd87ae122e2a5b6be2832ea26d"
@@ -131,6 +131,13 @@ def parse_event(raw, timestamp, folder, account):
         event["subject"] = ""
     if not outgoing and len(raw)>=LIMIT and event["kind"]=="reply":
         event["kind"]="hold"
+    event["stamp"] = timestamp
+    parent = re.findall(r"<[^<>\s]+>",str(msg.get("In-Reply-To","")))
+    event["parent"] = parent[0] if len(parent)==1 else ""
+    if folder in {"trash","junk"} and event["kind"]=="reply":
+        event["kind"]="hold"
+    if not outgoing:
+        followups.classify(event,msg)
     return event
 
 
@@ -205,6 +212,7 @@ def sync(folder, client, folders, account, book):
     events = collect(client,folders,account,book)
     state = mailbox.reduce_events(book,events,prior,account)
     state["provider"] = "zoho"
+    followups.annotate(state,events,account)
     persist(folder,state)
     return state
 
@@ -216,6 +224,12 @@ def draft(folder, client, folders, account, book, state, args):
     domain = q.normalized_domain(args.domain)
     lead = q.eligible(domain,book,state,args.follow_up)
     msg = gmail.compose(lead,args.follow_up,args.video)
+    if args.follow_up:
+        step,_ = q.planned_step(state["records"][domain],lead)
+        stats = q.template_stats(state,date.today().isoformat())
+        variant = q.variant_for(domain,step,stats)
+        msg.replace_header("Subject",q.SUBJECTS[step][variant])
+        msg.set_content(q.follow_text(lead,step,variant))
     msg["From"] = account
     msg["Reply-To"] = account
     msg["Date"] = formatdate(localtime=True)
@@ -234,6 +248,9 @@ def draft(folder, client, folders, account, book, state, args):
     flag = "follow_reserved" if args.follow_up else "intro_reserved"
     record = state["records"].setdefault(domain,{})
     record[flag] = date.today().isoformat()
+    if args.follow_up:
+        record.setdefault("reservations",{})[str(step)] = dict(
+            date=record[flag],to=q.fingerprint(lead["contact"]),variant=variant)
     persist(folder,state)
     try:
         checked(client.append('"'+folders["drafts"]+'"',r"(\Draft)",None,raw))
@@ -242,6 +259,39 @@ def draft(folder, client, folders, account, book, state, args):
     record["draft"] = record[flag]
     persist(folder,state)
     print("Saved one unsent Zoho draft. Check From and the recipient in Zoho Mail before sending.")
+
+
+def approved_drafts(folder, client, folders, account, book, state):
+    # Called under pipeline_lock after a complete scan. Refresh between writes
+    # so a reply arriving while another company is processed can stop a draft.
+    queue = q.follow_queue(book,state,date.today().isoformat())
+    created = 0
+    for item in queue:
+        host = item["host"]
+        if "body" not in item or book[host].get("auto_to") != q.fingerprint(book[host]["contact"]):
+            continue
+        if created:
+            state = sync(folder,client,folders,account,book)
+            try:
+                q.eligible(host,book,state,True)
+            except q.Problem:
+                continue
+        args = argparse.Namespace(domain=host,follow_up=True,create=True,confirm_permission=True,video=None)
+        draft(folder,client,folders,account,book,state,args)
+        created += 1
+    return state
+
+
+def show_followups(book,state):
+    today = date.today().isoformat()
+    for item in q.follow_queue(book,state,today):
+        print(item["host"],item["label"])
+        if "body" in item:
+            print(item["subject"],"("+item["variant"]+")")
+            print(item["body"])
+    for step,variants in q.template_stats(state,today).items():
+        for key,(positive,n) in variants.items():
+            print(f"Day {step} {key}: {positive}/{n} positive after seven days")
 
 
 def schedule(at):
@@ -258,7 +308,9 @@ def add_options(parser):
     commands = parser.add_subparsers(dest="action",required=True)
     setup = commands.add_parser("setup",help="Connect the designated Zoho mailbox using an app password")
     setup.add_argument("--daily-at",metavar="HH:MM")
-    commands.add_parser("sync",help="Refresh outreach activity")
+    refresh = commands.add_parser("sync",help="Refresh activity and prepare explicitly enabled Zoho drafts")
+    refresh.add_argument("--read-only",action="store_true",help="Skip automatic Zoho drafts on this run")
+    commands.add_parser("followups",help="View local reply priorities, draft previews and template results")
     commands.add_parser("status",help="Read cached activity offline")
     make = commands.add_parser("draft",help="Preview locally or create one unsent Zoho draft")
     make.add_argument("domain")
@@ -270,7 +322,7 @@ def add_options(parser):
 
 def run(folder,args):
     book = q.read_book(folder/"reviews.json")
-    if args.action=="status" or (args.action=="draft" and not args.create):
+    if args.action in {"status","followups"} or (args.action=="draft" and not args.create):
         state = q.mail_state(folder)
         if state.get("provider")!="zoho" or state.get("account")!=SENDER_KEY:
             raise q.Problem("Zoho is not connected. Run python -m bots zoho setup.")
@@ -284,6 +336,8 @@ def run(folder,args):
             checked(client.login(check_sender(account),password))
             folders = mailboxes(client)
             state = sync(folder,client,folders,account,book)
+            if args.action=="sync" and not getattr(args,"read_only",False):
+                state = approved_drafts(folder,client,folders,account,book,state)
             if args.action=="setup":
                 save_settings(folder,(account,host,password))
             if args.action=="draft":
@@ -291,6 +345,8 @@ def run(folder,args):
         if args.action=="setup" and args.daily_at:
             schedule(args.daily_at)
     print("Last successful Zoho Mail sync:",state["updated"])
+    if args.action=="followups":
+        return show_followups(book,state)
     for host,row in sorted(state["records"].items()):
         print(host,q.mail_label(row))
 
