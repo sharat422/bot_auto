@@ -13,7 +13,7 @@ import ipaddress
 import socket
 import ssl
 from urllib.robotparser import RobotFileParser
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from hashlib import sha256
 from html import escape as esc, unescape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -30,6 +30,7 @@ from urllib.parse import parse_qs, urlsplit, urljoin, unquote
 import webbrowser
 
 # Known standalone releases. Never overwrite an independently edited task.
+ACQUISITION_V4 = "d767ea9254b14a476f4a14e56141060749bda219880508fb0f16c1086453e81b"
 ACQUISITION_V3 = "997ab3d3e30950c4df5de751ef4ca4aeaf2d538c7bda541d5b469622bda140e5"
 ACQUISITION_V2 = "160d52d4e865bb53351382d668c37010816d22af0721aae86625fbdd21e0068a"
 PREVIOUS_REVIEW = "6324504ff295f624a7fbe7e28df867f931ff8fb2ecf698f9533758335ec595e4"
@@ -628,7 +629,7 @@ def change_runner(folder, restore=False):
     new = Path(__file__).read_bytes()
     old = target.read_bytes()
     same = signature(old) == signature(new)
-    previous = signature(old) in (PREVIOUS_REVIEW, REPO_V1, ACQUISITION_V1, ACQUISITION_V2, ACQUISITION_V3)
+    previous = signature(old) in (PREVIOUS_REVIEW, REPO_V1, ACQUISITION_V1, ACQUISITION_V2, ACQUISITION_V3, ACQUISITION_V4)
     if restore:
         if not (same or previous) or not backup.is_file() or signature(backup.read_bytes()) != ORIGINAL:
             raise Problem("Runner or backup differs from the expected version. Nothing changed.")
@@ -691,7 +692,7 @@ def decide(form,allowed,book):
     return host, advance(form, book.get(host, {}), result)
 
 STAGES = ("Research", "Contacted", "Replied", "Demo booked", "Demo completed",
-          "Pilot active", "Won", "Lost")
+          "Installed", "Pilot active", "Won", "Lost")
 CLOSED = {"Won","Lost"}
 SEGMENTS = ("Unassigned", "Retailer collections", "Route delivery", "Field sales", "Wholesale")
 
@@ -741,8 +742,8 @@ def advance(form, old, result):
     group = form.get("segment",old.get("segment","Unassigned"))
     if stage not in STAGES or group not in SEGMENTS:
         raise Problem("Select a valid stage and customer group.")
-    if stage in STAGES[3:7] and result["status"] != "Qualified":
-        raise Problem("Confirm the problem and pilot agreement before recording a demo, pilot or win.")
+    if stage in STAGES[3:-1] and result["status"] != "Qualified":
+        raise Problem("Confirm the problem and pilot agreement before recording a demo, installation, pilot or win.")
     if stage == "Lost":
         result["status"] = "Fit verified"
     due = "" if stage in CLOSED else form.get("follow","")
@@ -859,6 +860,7 @@ def form_for(host, action, evidence, saved=None, group="Unassigned"):
     check = " checked" if fit else ""
     pilot = " checked" if old.get("status") == "Qualified" else ""
     approved = " checked" if old.get("approved") else ""
+    auto = " checked" if old.get("auto_to") and EMAIL.fullmatch(old.get("contact","")) and old["auto_to"]==fingerprint(old["contact"]) else ""
     channels = choices(evidence.get("contacts",{}),"")
     clear = '<label><input type="checkbox" name="remove_contact" value="yes"> Remove saved contact</label>' if old.get("contact") else ""
     return f"""<details><summary>{"Update review and follow-up" if saved else "Record my independent check"}</summary>
@@ -887,6 +889,8 @@ def form_for(host, action, evidence, saved=None, group="Unassigned"):
     <p class="hint">Use only the public business number or role email listed on this website. No private details.</p>
     <div class="grid"><label>Published Indian phone or business email<input type="text" name="manual" maxlength="160"></label>
     <label>Source page on this domain<input type="url" name="manual_url" placeholder="https://company.in/contact" maxlength="500"></label></div></details>{clear}
+    <label><input type="checkbox" name="auto_drafts" value="yes"{auto}> I have permission to follow up. Prepare unsent day 3 and 7 drafts in Zoho for this saved business email during sync.</label>
+    <p class="hint">Leave unchecked for local previews only. A later date postpones a draft. Mark Do not contact to stop outreach and discard any existing drafts in Zoho.</p>
     <label><input type="checkbox" name="approved" value="yes"{approved}> Include business and progress in the optional Sheets export. Contact details stay local.</label>
     <button>Save my review</button></form></details>"""
 
@@ -915,7 +919,7 @@ def fingerprint(address):
     return sha256((local+"@"+domain).encode()).hexdigest()
 
 
-def eligible(domain, book, state, follow=False):
+def checked_prospect(domain, book, state):
     lead = active(book).get(domain)
     if any(related(domain,h) for h in EXCLUDE) or not lead or lead.get("stage","Research") not in {"Research","Contacted"}:
         raise Problem("Select a verified, open prospect in Research or Contacted.")
@@ -942,8 +946,22 @@ def eligible(domain, book, state, follow=False):
     record = records.get(domain,{})
     if any(record.get(k) for k in ("stop","bounce","reply","hold","draft")):
         raise Problem("Existing draft, response, delivery issue or opt-out. Review the mailbox.")
+    if state.get("provider")=="zoho" and record.get("sent"):
+        if record.get("recipient") != key or any(s not in STAGES[:2] for _,s in lead.get("history",[])):
+            raise Problem("Recipient or sales history changed. Check manually.")
+    return lead
+
+
+def eligible(domain, book, state, follow=False):
+    lead = checked_prospect(domain,book,state)
+    record = state.get("records",{}).get(domain,{})
+    key = fingerprint(lead["contact"])
     history = [stage for day,stage in lead.get("history",[])]
-    if follow:
+    if follow and state.get("provider")=="zoho":
+        _,due = planned_step(record,lead)
+        if due > date.today().isoformat():
+            raise Problem("Follow-up due on "+due+".")
+    elif follow:
         if (record.get("count")!=1 or not record.get("campaign") or not record.get("confirmed") or record.get("recipient")!=key
                 or record.get("follow_reserved") or any(s not in STAGES[:2] for s in history)
                 or not lead.get("follow") or not record["last"] < lead["follow"] <= date.today().isoformat()):
@@ -977,6 +995,172 @@ def email_text(lead, follow):
                     "If you’d like a full app demo, please reply with a convenient time. "
                     "If you’d prefer no further emails, just let me know.\n\n"
                     "Best regards,\nSharat\nBolcash\nhttps://www.bolcash.com")
+
+
+# This code is shared with the standalone Windows Leads runner.
+SUBJECTS = {
+    3: {"A": "Bolcash demo follow-up | One retailer example",
+        "B": "Bolcash demo follow-up | Your team's workflow"},
+    7: {"A": "Bolcash demo follow-up | A short walkthrough",
+        "B": "Bolcash demo follow-up | Should I close the loop?"},
+}
+
+
+def next_date(sequence):
+    first = datetime.fromisoformat(sequence[0]).date()
+    if len(sequence) == 1:
+        return first + timedelta(days=3)
+    return max(first + timedelta(days=7), datetime.fromisoformat(sequence[1]).date()+timedelta(days=4))
+
+
+def planned_step(row, lead):
+    sequence = row.get("sequence", [])
+    if len(sequence) == 3:
+        raise Problem("Both follow-ups were sent. Sequence complete.")
+    if (not row.get("campaign") or len(sequence) not in (1,2) or len(sequence) != row.get("count")
+            or sequence[0] != row.get("sent") or sequence[-1] != row.get("last")):
+        raise Problem("Check Sent. A single confirmed introduction and matching history are required.")
+    step = 3 if len(sequence)==1 else 7
+    if str(step) in row.get("reservations",{}) or (step==3 and row.get("follow_reserved")):
+        raise Problem("Draft reserved. Check Zoho Drafts and Sent before continuing.")
+    due = max(next_date(sequence).isoformat(), lead.get("follow") or "")
+    return step, due
+
+
+def template_stats(state, today):
+    # Use seven full local calendar dates for both arms, even for early replies.
+    through = min(today, state.get("updated",today)[:10])
+    totals = {step:{v:[0,0] for v in SUBJECTS[step]} for step in SUBJECTS}
+    for row in state.get("records",{}).values():
+        for key, sample in row.get("samples",{}).items():
+            if key not in ("3","7") or sample.get("variant") not in ("A","B"):
+                continue
+            mature = datetime.fromisoformat(sample["day"]).date()+timedelta(days=7)
+            if mature.isoformat() <= through:
+                pair = totals[int(key)][sample["variant"]]
+                pair[1] += 1
+                pair[0] += int(sample["positive"] and not any(row.get(k) for k in ("stop","bounce","hold")))
+    return totals
+
+
+def variant_for(domain, step, stats):
+    # A stable split, then 80/20 exploration once both variants have evidence.
+    bucket = int(sha256(f"{domain}/{step}".encode()).hexdigest()[:8],16) % 100
+    a,b = stats[step]["A"],stats[step]["B"]
+    rate = lambda pair: (pair[0]+1)/(pair[1]+2)
+    cutoff = 50
+    if min(a[1],b[1]) >= 5 and rate(a)!=rate(b):
+        cutoff = 80 if rate(a)>rate(b) else 20
+    return "A" if bucket < cutoff else "B"
+
+
+def follow_text(lead, step, variant):
+    topic = lead.get("need") or {
+        "Retailer collections":"retailer dues and cash or UPI payments",
+        "Route delivery":"partial deliveries and stock returns",
+        "Field sales":"each salesperson’s collections at day end",
+    }.get(lead.get("segment"), "orders, stock and retailer dues")
+    topic = topic.lower().replace("upi","UPI")
+    copy = {
+        (3,"A"): f"I can show how Bolcash handles {topic} using one sample shop on a delivery route. Would a short demo with that example help?",
+        (3,"B"): f"How does your team handle {topic} today? If there’s a step that takes extra time, I can focus a Bolcash demo on that step.",
+        (7,"A"): f"Would you like a short Bolcash walkthrough focused on {topic}? If so, please suggest a time that works for your team.",
+        (7,"B"): f"Is improving how you track {topic} a priority right now? If so, I can walk you through Bolcash. Otherwise I’ll close the loop here.",
+    }
+    end = "This is my last follow-up." if step==7 else "If you’d prefer no more emails, just let me know."
+    return (f"Hello {plain(lead['name'])} team,\n\n{copy[step,variant]}\n\n{end}\n\n"
+            "Best regards,\nSharat\nBolcash\nhttps://www.bolcash.com")
+
+
+def follow_queue(book, state, today):
+    """Local previews only. Zoho rechecks the live mailbox before any append."""
+    stats = template_stats(state,today)
+    result = []
+    names = {website(p[1]):p[0] for p in PICKS}
+    for host,row in state.get("records",{}).items():
+        lead = book.get(host,{})
+        item = dict(host=host,name=lead.get("name",names.get(host,host)),due="",priority=5)
+        if row.get("stop") or lead.get("status")=="Do not contact":
+            label = "Do not contact · discard pending drafts"
+        elif lead.get("status")=="Not a fit" or lead.get("stage") in CLOSED:
+            label = "Closed"
+        elif row.get("bounce") or row.get("hold"):
+            label = "Check mailbox · sequence paused"
+        elif lead.get("stage") in STAGES[3:]:
+            label = lead["stage"]+" · sequence paused"
+        elif row.get("reply") or lead.get("stage")=="Replied":
+            label = row.get("interest","Reply received") + " · review in Zoho"
+            item["priority"] = 0 if row.get("interest") else 1
+        elif row.get("draft"):
+            label = "Existing Zoho draft · check before sending"
+            item["priority"] = 3
+        elif not row.get("sent"):
+            continue
+        elif not row.get("sequence") and row.get("count",0)>1:
+            label = "Multiple prior emails · check Sent before contacting again"
+        elif not lead:
+            label = "No reply · verify this business and save its email in the review"
+        else:
+            try:
+                lead = checked_prospect(host,book,state)
+                step,due = planned_step(row,lead)
+                item.update(step=step,due=due,priority=4)
+                label = f"No reply · Day {step} · {due}"
+                if lead.get("auto_to")==row.get("recipient"):
+                    label += " · Zoho drafts enabled"
+                if due <= today:
+                    variant = variant_for(host,step,stats)
+                    item.update(priority=2,variant=variant,body=follow_text(lead,step,variant),
+                                subject=SUBJECTS[step][variant])
+            except Problem as exc:
+                label = "No reply · "+str(exc)
+        item["label"] = label
+        result.append(item)
+    return sorted(result,key=lambda r:(r["priority"],r["due"],r["host"]))
+
+
+def previous_prospects(state):
+    """Unreviewed campaign domains can be checked manually, never fetched on sync."""
+    if state.get("provider")!="zoho":
+        return set()
+    return {host for host,row in state.get("records",{}).items()
+            if row.get("sent") and row.get("campaign") and normalized_domain(host)==host
+            and not mail_hold(row) and not any(related(host,h) for h in EXCLUDE)}
+
+
+def follow_panel(book,state):
+    if state.get("provider")!="zoho":
+        return ""
+    today = date.today().isoformat()
+    queue = follow_queue(book,state,today)
+    due = sum("body" in item for item in queue)
+    interested = sum(item["priority"]==0 for item in queue)
+    out = [f'<h2 id="sales">Zoho follow-ups</h2><p><b>{interested} interested · {due} ready for review</b></p>',
+           '<p class="hint">Last sync '+esc(state["updated"])+'. Interest is an estimate. Check replies and permission before sending. Only you can send in Zoho.</p>']
+    linked = set(book) | previous_prospects(state) | {website(p[1]) for p in PICKS
+              if not mail_hold(state["records"].get(website(p[1]),{}))}
+    if not queue:
+        out.append("<p>No matching conversations yet.</p>")
+    for item in queue:
+        host = esc(item["host"])
+        name = esc(item["name"])
+        if item["host"] in linked:
+            name = f'<a href="#site-{host}">{name}</a>'
+        out.append(f'<div class="note"><b>{name}</b> · {esc(item["label"])}')
+        if "body" in item:
+            out.append(f'<details><summary>Review day {item["step"]} draft · Template {item["variant"]}</summary>'
+                       f'<strong>{esc(item["subject"])}</strong><p style="white-space:pre-wrap">{esc(item["body"])}</p>'
+                       f'<code>python -m bots zoho draft {host} --follow-up --create --confirm-permission</code></details>')
+        out.append('</div>')
+    out.append('<details><summary>Which follow-ups get positive replies?</summary>'
+               '<table><tr><th>Template</th><th>Positive</th><th>Sent</th><th>Rate</th></tr>')
+    for step,variants in template_stats(state,today).items():
+        for key,(positive,n) in variants.items():
+            rate = f"{positive/n:.0%}" if n else "—"
+            out.append(f'<tr><td>Day {step} · {key}</td><td>{positive}</td><td>{n}</td><td>{rate}</td></tr>')
+    out.append('</table><p class="hint">Confirmed sends with a full seven-day observation window. '
+               'After five sends per variant, favor the stronger one while continuing to test both.</p></details>')
+    return "".join(out)
 
 
 def mail_state(folder):
@@ -1025,7 +1209,8 @@ def mail_view(book, state):
                 item.update(stage="Replied",follow="")
             elif row.get("sent"):
                 item["stage"] = "Contacted"
-        if mail_hold(row) or row.get("draft") or row.get("follow_reserved"):
+        if mail_hold(row) or row.get("draft") or (row.get("follow_reserved") and
+                (len(row.get("sequence",[]))!=2 or "7" in row.get("reservations",{}))):
             item["follow"] = ""
     return result
 
@@ -1059,9 +1244,13 @@ def dashboard(book, stats):
     cards = "".join(f"<div><b>{n}</b>{key}</div>" for key,n in metrics.items())
     rate = f"{won/closed:.0%}" if closed else "—"
     out = [f'<div class="metrics">{cards}</div><p>Win rate among closed deals <b>{rate}</b> · {closed} closed</p>',
-           '<h2 id="due">Follow-ups</h2>']
+           '<h2 id="due">Manual follow-ups</h2>']
+    milestones = ("Demo booked","Demo completed","Installed","Pilot active","Won")
+    reached = [set(step for _,step in r.get("history",[])) | {r.get("stage")} for r in current.values()]
+    out.insert(1,'<p>Milestones recorded across open and closed deals · '+
+               " · ".join(f"{step} <b>{sum(step in stages for stages in reached)}</b>" for step in milestones)+'</p>')
     if not due:
-        out.append("<p>No follow-ups due today.</p>")
+        out.append("<p>No manual reminders due today.</p>")
     for when, domain in due:
         r = current[domain]
         state = "Overdue" if when < today else "Today"
@@ -1076,6 +1265,7 @@ def dashboard(book, stats):
 
 def render(rows,count,theme,book,action,err="",offline=False,evidence=None,mail=None):
     mail = mail or {}
+    sales = follow_panel(book,mail)
     book = mail_view(book,mail)
     events = mail.get("records",{})
     if evidence is None:
@@ -1090,16 +1280,18 @@ def render(rows,count,theme,book,action,err="",offline=False,evidence=None,mail=
     matches = [r for r in new if evidence.get(r["host"],{}).get("proof")]
     pending = [r for r in new if not evidence.get(r["host"],{}).get("proof")]
     ready = sum(v["status"]=="Qualified" for v in book.values())
+    target = "sales" if mail.get("provider")=="zoho" else "due"
     mode = "Offline" if offline else f"{count} search results checked"
     out = [f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <title>Bolcash | Distributor sales</title><style>{STYLE}</style><body>
     <header><div><strong>BOLCASH &nbsp; / &nbsp; CUSTOMER ACQUISITION</strong>
     <h1>Distributor sales review</h1>{esc(theme)} &nbsp; · &nbsp; {date.today().isoformat()} &nbsp; · &nbsp; {mode}</div></header>
-    <main><nav><a href="#due">Follow-ups</a><a href="#live">Site matches · {len(matches)}</a><a href="#manual">Manual checks · {len(pending)}</a>
+    <main><nav><a href="#{target}">Follow-ups</a><a href="#live">Site matches · {len(matches)}</a><a href="#manual">Manual checks · {len(pending)}</a>
     <a href="#start">Starting list · {len(picks)}</a><a href="#saved">Reviewed · {len(book)}</a>
     <a href="#qualified">Qualified · {ready}</a><a href="#finish">Finish</a></nav>"""]
     if err:
         out.append('<p class="note amber">'+esc(err)+'</p>')
+    out.append(sales)
     out.append(dashboard(book,stats))
     out.append(mail_panel(mail))
     out.append("""<h2 id="live">Distributor sites to verify</h2>
@@ -1138,6 +1330,10 @@ def render(rows,count,theme,book,action,err="",offline=False,evidence=None,mail=
         {anchor(link,host)}<p>{esc(summary)}</p>{site_panel(host,ev,action,offline)}
         <div class="question"><b>Ask</b> &nbsp; {esc(question)}</div><p>{esc(demo)}</p>
         {form_for(host,action,ev,group=segment(ev.get("tags",[])))}</article>""")
+    for host in sorted(previous_prospects(mail)-known-set(book)):
+        out.append(f'<article id="site-{esc(host)}"><h3>{esc(host)}</h3>'
+                   '<p>Found in Sent. Verify the business and published address independently.</p>'
+                   +form_for(host,action,{})+'</article>')
     out.append('<h2 id="saved">My reviews</h2><div id="qualified"></div>')
     if not book:
         out.append("<p>No reviews saved yet.</p>")
@@ -1157,17 +1353,20 @@ def render(rows,count,theme,book,action,err="",offline=False,evidence=None,mail=
             if stage not in CLOSED and not mail_hold(event):
                 out.append(site_panel(host,ev,action,offline))
                 follow = bool(event.get("sent"))
-                try:
-                    eligible(host,book,mail,follow)
-                except Problem:
-                    pass
+                if follow and mail.get("provider")=="zoho":
+                    out.append('<p><a href="#sales">Review Zoho follow-ups</a></p>')
                 else:
-                    kind = "Follow-up" if follow else "Introduction"
-                    option = " --follow-up" if follow else ""
-                    out.append(f'<details><summary>{kind} email preview</summary>'
-                               f'<p style="white-space:pre-wrap">{esc(email_text(r,follow))}</p>'
-                               f'<small>Local preview only. Check eligibility in PowerShell.</small>'
-                               f'<p><code>python -m bots zoho draft {esc(host)}{option}</code></p></details>')
+                    try:
+                        eligible(host,book,mail,follow)
+                    except Problem:
+                        pass
+                    else:
+                        kind = "Follow-up" if follow else "Introduction"
+                        option = " --follow-up" if follow else ""
+                        out.append(f'<details><summary>{kind} email preview</summary>'
+                                   f'<p style="white-space:pre-wrap">{esc(email_text(r,follow))}</p>'
+                                   f'<small>Local preview only. Check eligibility in PowerShell.</small>'
+                                   f'<p><code>python -m bots zoho draft {esc(host)}{option}</code></p></details>')
                 if stage=="Research" and not event:
                     out.append(drafts(r["name"], r["need"]))
             if r.get("history"):
@@ -1210,6 +1409,19 @@ def save_channel(domain, decision, form, evidence):
     else:
         return
     decision.update(contact=channel, source_url=entry, contact_date=date.today().isoformat())
+
+
+def approve_drafts(decision, form, old):
+    decision.pop("auto_to",None)
+    if form.get("auto_drafts")!="yes" or decision.get("status") not in STATUS[:2] or decision.get("stage") not in STAGES[:2]:
+        return
+    address = decision.get("contact","")
+    if not EMAIL.fullmatch(address):
+        raise Problem("Save a verified business email or uncheck automatic Zoho drafts.")
+    key = fingerprint(address)
+    if old.get("auto_to") and old["auto_to"] != key:
+        raise Problem("Uncheck automatic drafts before changing the address. Confirm permission for the new email separately.")
+    decision["auto_to"] = key
 
 
 def server_for(folder,rows,count,theme,err="",offline=False):
@@ -1276,7 +1488,7 @@ def server_for(folder,rows,count,theme,err="",offline=False):
                         if evidence[source].get("state") == "Excluded":
                             return self.answer(303, location=route+"#manual")
                         return self.answer(303, location=route+"#site-"+source)
-                    domain,decision=decide(form,allowed,book)
+                    domain,decision=decide(form,allowed | previous_prospects(mail),book)
                     if (decision["status"] in STATUS[:2] and
                             evidence.get(domain,{}).get("state") == "Excluded"):
                         raise Problem("Excluded page. Verify the distributor on its own website.")
@@ -1294,6 +1506,7 @@ def server_for(folder,rows,count,theme,err="",offline=False):
                             if target=="Replied":
                                 history.append([event["reply"],target])
                             decision["history"] = history
+                    approve_drafts(decision,form,book.get(domain,{}))
                     updated=dict(book)
                     updated[domain]=decision
                     write(path,json.dumps(updated,indent=2,ensure_ascii=False).encode("utf-8"))
@@ -1322,6 +1535,7 @@ def add_options(parser):
     mode=parser.add_mutually_exclusive_group()
     mode.add_argument("--offline",action="store_true",help="Review starting companies and past checks without a search")
     mode.add_argument("--install",action="store_true",help="After a successful search back up and replace the original runner")
+    mode.add_argument("--refresh-runner",action="store_true",help="Upgrade a known installed review without a Brave search")
     mode.add_argument("--restore",action="store_true",help="Restore the backed-up runner without using Brave")
 
 
@@ -1330,7 +1544,7 @@ def main(args=None):
         parser = argparse.ArgumentParser(description=__doc__)
         add_options(parser)
         args = parser.parse_args()
-    if (args.install or args.restore) and os.name != "nt":
+    if (args.install or args.restore or getattr(args,"refresh_runner",False)) and os.name != "nt":
         console("Installation and restore require the existing Windows Leads task.")
         return 1
     folder=Path(os.environ.get("LOCALAPPDATA",str(Path.home()/".local"/"share")))/"Bolcash"/"Leads"
@@ -1341,6 +1555,11 @@ def main(args=None):
         dest="status.txt" if Path(__file__).resolve()==target.resolve() or args.install else "qualification-status.txt"
         write(folder/dest,(datetime.now().astimezone().isoformat(timespec="seconds")+"  "+msg+"\n").encode())
     try:
+        if getattr(args,"refresh_runner",False):
+            if target.is_symlink() or not target.is_file() or signature(target.read_bytes()) == ORIGINAL:
+                raise Problem("No installed qualification runner. Use --install for the initial upgrade.")
+            console(change_runner(folder))
+            return 0
         if args.restore:
             console(change_runner(folder,True))
             return 0
